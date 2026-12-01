@@ -21,6 +21,8 @@ cd /path/to/repo && git-diff-view      # or: git-diff-view /path/to/repo
 bun run build                          # alternative: just build dist/git-diff-view
 ```
 
+The binary embeds the Bun that builds it (about 62 MB of the ~65 MB), so it is your installed Bun's version and size. `bunfig.toml` sets `peer = false` so that `bun-plugin-tailwind`'s `bun` peer dependency doesn't install a second, different Bun into `node_modules/.bin` for `bun run` to pick up.
+
 ### From other machines (LAN, Tailscale)
 
 By default the server listens on `127.0.0.1` only. To open it from a phone, tablet or another computer:

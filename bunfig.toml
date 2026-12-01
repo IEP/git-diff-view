@@ -1,3 +1,8 @@
 [serve.static]
 plugins = ["bun-plugin-tailwind"]
 env = "BUN_PUBLIC_*"
+
+[install]
+# Bun auto-installs peer dependencies; bun-plugin-tailwind lists `bun`, which put a second
+# runtime in node_modules/.bin that `bun run build` then compiled into the binary.
+peer = false
