@@ -97,6 +97,29 @@ export function fit(spans: ReadonlyArray<Span>, cols: number, fill?: Style, skip
   return out;
 }
 
+/**
+ * Where each line of `text` wrapped at `cols` columns starts, as a column of the whole
+ * text (what `fit` takes as `skip`). Breaks fall between characters: a wide one that
+ * doesn't fit starts the next line, and every line takes at least one, so a tiny width
+ * still ends. Empty text is one line.
+ */
+export function wrapStarts(text: string, cols: number): Array<number> {
+  const starts = [0];
+  if (cols <= 0) return starts;
+  let col = 0;
+  let line = 0;
+  for (const { segment } of segmenter.segment(clean(text))) {
+    const sw = width(segment);
+    if (line > 0 && line + sw > cols) {
+      starts.push(col);
+      line = 0;
+    }
+    col += sw;
+    line += sw;
+  }
+  return starts;
+}
+
 /** `text` cut to `cols` columns with an ellipsis when it doesn't fit. */
 export function ellipsize(text: string, cols: number): string {
   const t = clean(text);

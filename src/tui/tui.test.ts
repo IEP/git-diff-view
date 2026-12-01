@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { clean, fit } from "./ansi";
+import { clean, fit, wrapStarts } from "./ansi";
 import { App } from "./app";
 import { layoutFor } from "./state";
 import { decodeKeys } from "./term";
@@ -19,7 +19,9 @@ describe("decodeKeys", () => {
   });
   test("mouse reports become clicks, drags, releases and wheel turns; other buttons are dropped", () => {
     expect(decodeKeys("\x1b[<0;12;5M\x1b[<0;12;5m")).toEqual(["mouse click 12 5", "mouse release 12 5"]);
-    expect(decodeKeys("\x1b[<64;3;4M\x1b[<69;3;4M")).toEqual(["mouse wheelup 3 4", "mouse wheeldown 3 4"]);
+    expect(decodeKeys("\x1b[<64;3;4M\x1b[<65;3;4M")).toEqual(["mouse wheelup 3 4", "mouse wheeldown 3 4"]);
+    // Sideways: a horizontal swipe (66 / 67), or shift (+4) with the wheel.
+    expect(decodeKeys("\x1b[<66;3;4M\x1b[<67;3;4M\x1b[<68;3;4M\x1b[<69;3;4M")).toEqual(["mouse wheelleft 3 4", "mouse wheelright 3 4", "mouse wheelleft 3 4", "mouse wheelright 3 4"]);
     expect(decodeKeys("\x1b[<2;1;1M")).toEqual([]);
     expect(decodeKeys("\x1b[<32;20;5M\x1b[<0;20;5m")).toEqual(["mouse drag 20 5", "mouse release 20 5"]);
   });
@@ -37,6 +39,14 @@ describe("ansi", () => {
     expect(plain(fit([{ text: "日本語" }], 5))).toBe("日本 ");
     expect(plain(fit([{ text: "abcdef" }], 4, undefined, 2))).toBe("cdef");
     expect(plain(fit([{ text: "ab" }], 4))).toBe("ab  ");
+  });
+  test("wrapStarts breaks by display columns, never inside a wide character", () => {
+    expect(wrapStarts("", 5)).toEqual([0]);
+    expect(wrapStarts("abcdefgh", 3)).toEqual([0, 3, 6]);
+    // "ab日" is 4 columns: 日 doesn't fit in 3, so it opens the second line.
+    expect(wrapStarts("ab日cd", 3)).toEqual([0, 2, 5]);
+    // A width narrower than one character still moves on.
+    expect(wrapStarts("日本", 1)).toEqual([0, 2]);
   });
 });
 
@@ -247,5 +257,143 @@ describe("terminal viewer (real repository)", () => {
     const screen = app.frame(50, 20).map(plain);
     expect(screen.join("\n")).not.toContain(" Files");
     for (const row of screen) expect(Bun.stringWidth(row)).toBe(50);
+  });
+});
+
+describe("terminal viewer: wrapping and panning", () => {
+  let dir: string;
+  const sh = (...args: string[]) => {
+    const r = Bun.spawnSync(["git", "-C", dir, ...args], { stderr: "pipe" });
+    if (r.exitCode !== 0) throw new Error(r.stderr.toString());
+  };
+  const long = (tag: string) => `const ${tag} = "${"x".repeat(150)}" + "END_${tag}";`;
+  const lines = (changed: boolean) => Array.from({ length: 30 }, (_, i) => (i % 3 === 1 ? long(`${changed ? "n" : "o"}${i}`) : `line ${i}`)).join("\n") + "\n";
+
+  beforeAll(async () => {
+    dir = await mkdtemp(join(tmpdir(), "tui-wrap-"));
+    sh("init", "-q", "-b", "main");
+    await writeFile(join(dir, "wide.ts"), lines(false));
+    sh("add", "-A");
+    sh("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init");
+    await writeFile(join(dir, "wide.ts"), lines(true));
+  });
+  afterAll(() => rm(dir, { recursive: true, force: true }));
+
+  const open = async (cols: number, rows: number) => {
+    const app = new App(dir, { mode: "unified" }, () => {}, { cols, rows });
+    await app.load();
+    await app.loadFile();
+    app.key("tab");
+    return app;
+  };
+  const check = (app: App, cols: number, rows: number) => {
+    const screen = app.frame(cols, rows).map(plain);
+    expect(screen).toHaveLength(rows);
+    for (const row of screen) expect(Bun.stringWidth(row)).toBe(cols);
+    return screen.join("\n");
+  };
+
+  test("w wraps long lines; a resize re-flows them and keeps the cursor's line", async () => {
+    const app = await open(120, 30);
+    expect(check(app, 120, 30)).not.toContain("END_n1");
+    app.key("w");
+    expect(app.state.wrap).toBe(true);
+    expect(check(app, 120, 30)).toContain("END_n1");
+    // Put the cursor on a changed line further down, then shrink the window.
+    for (let i = 0; i < 12; i++) app.key("j");
+    const cursor = app.state.diffCursor;
+    check(app, 120, 30);
+    const narrow = check(app, 80, 24);
+    expect(app.state.diffCursor).toBe(cursor);
+    // The cursor row is on screen: its mark is drawn.
+    expect(narrow).toContain("▌");
+    // And back to wide: still the same row.
+    check(app, 140, 40);
+    expect(app.state.diffCursor).toBe(cursor);
+    // "wrap" in the header turns it off again (clicks map at the app's own size).
+    const header = plain(app.frame(120, 30)[0]!);
+    app.key(`mouse click ${header.indexOf(" wrap ") + 2} 1`);
+    expect(app.state.wrap).toBe(false);
+  });
+
+  test("side by side wraps each half to its own width", async () => {
+    const app = await open(100, 40);
+    app.key("s");
+    app.key("w");
+    const text = check(app, 100, 40);
+    expect(text).toContain("END_o1");
+    expect(text).toContain("END_n1");
+  });
+
+  test("clicks below wrapped rows land on the row drawn there; the wheel scrolls by lines", async () => {
+    const app = await open(80, 30);
+    app.key("w");
+    const screen = app.frame(80, 30).map(plain);
+    // Screen row (1-based) of the line holding "line 5".
+    const y = screen.findIndex((r) => r.includes("line 5")) + 1;
+    expect(y).toBeGreaterThan(0);
+    app.key(`mouse click 60 ${y}`);
+    // The clicked row is the one showing "line 5": the cursor mark is on that screen line.
+    expect(plain(app.frame(80, 30)[y - 1]!)).toContain("▌");
+    // One notch moves 3 screen lines, which may stop inside a wrapped row.
+    app.key("mouse wheeldown 60 10");
+    app.frame(80, 30);
+    expect(app.state.diffScroll * 100 + app.state.diffSub).toBeGreaterThan(0);
+    // Wheel all the way down: the last line sits on the pane's last row.
+    for (let i = 0; i < 100; i++) app.key("mouse wheeldown 60 10");
+    const bottom = app.frame(80, 30).map(plain);
+    expect(bottom[28]).toContain("line 29");
+  });
+
+  test("in a short pane the wheel and PgDn get through rows taller than most of it", async () => {
+    const app = await open(70, 9);
+    app.key("w");
+    for (let i = 0; i < 200; i++) {
+      app.key("mouse wheeldown 60 5");
+      app.frame(70, 9);
+    }
+    expect(app.frame(70, 9).map(plain).join("\n")).toContain("line 29");
+    app.key("g");
+    app.frame(70, 9);
+    expect(app.state.diffScroll).toBe(0);
+    for (let i = 0; i < 100; i++) {
+      app.key("pagedown");
+      app.frame(70, 9);
+    }
+    expect(app.frame(70, 9).map(plain).join("\n")).toContain("line 29");
+  });
+
+  test("a narrow terminal keeps the diff's place while the file list shows", async () => {
+    const app = await open(50, 16);
+    app.key("w");
+    for (let i = 0; i < 7; i++) {
+      app.key("mouse wheeldown 30 5");
+      app.frame(50, 16);
+    }
+    const place = [app.state.diffScroll, app.state.diffSub, app.state.diffCursor];
+    app.key("tab");
+    check(app, 50, 16);
+    app.key("tab");
+    check(app, 50, 16);
+    expect([app.state.diffScroll, app.state.diffSub, app.state.diffCursor]).toEqual(place);
+  });
+
+  test("a sideways swipe pans long lines, up to the end of the longest", async () => {
+    const app = await open(100, 30);
+    app.key("mouse wheelright 60 10");
+    expect(app.state.hscroll).toBe(4);
+    for (let i = 0; i < 200; i++) app.key("mouse wheelright 60 10");
+    app.frame(100, 30);
+    const max = app.state.hscroll;
+    expect(max).toBeLessThan(200);
+    expect(check(app, 100, 30)).toContain("END_n1");
+    app.key("mouse wheelleft 60 10");
+    app.frame(100, 30);
+    expect(app.state.hscroll).toBe(max - 4);
+    // Wrapped lines don't pan.
+    app.key("w");
+    app.key("mouse wheelright 60 10");
+    app.frame(100, 30);
+    expect(app.state.hscroll).toBe(0);
   });
 });

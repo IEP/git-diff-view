@@ -11,7 +11,7 @@ import { MAX_GRAPH_COMMITS } from "@/server/Git";
 import { expand, findLine, findPair, parseFilePatch, splitLines, untab, type Gap } from "./diffModel";
 import { openRepo, type Repo } from "./git";
 import { highlightFile, languageFor, MAX_SYNTAX_CHARS } from "./syntax";
-import { diffRows, filteredTree, graphMarks, type DiffRows, initialState, sideWidth, layoutFor, pickerItems, searchRows, selectedFile, treeRows, type FileView, type Mode, type State, type SyntaxSide } from "./state";
+import { diffFlow, diffRows, filteredTree, graphMarks, type DiffRows, initialState, sideWidth, layoutFor, pickerItems, searchRows, selectedFile, treeRows, type FileView, type Mode, type State, type SyntaxSide } from "./state";
 import { openTerminal, parseMouse, type Key, type Terminal } from "./term";
 import { frame, gapAction, headerAction } from "./view";
 
@@ -21,14 +21,17 @@ const SEARCH_DELAY_MS = 120;
 const SIDE_STEP = 4;
 /** Commits the graph loads first, and how many more each time the cursor nears the end. */
 const GRAPH_STEP = 500;
-/** Rows a wheel notch scrolls. */
+/** Lines a wheel notch scrolls. */
 const WHEEL_LINES = 3;
+/** Columns a sideways wheel notch (or shift + wheel) pans. */
+const WHEEL_COLS = 4;
 
 export interface TuiOptions {
   readonly base?: string;
   readonly head?: string;
   readonly pr?: number | null;
   readonly mode?: Mode;
+  readonly wrap?: boolean;
 }
 
 export function runTui(root: string, opts: TuiOptions = {}): Promise<void> {
@@ -162,7 +165,7 @@ export class App {
         s.compare = next;
         if (!s.selected || !next.files.some((f) => f.path === s.selected)) {
           s.selected = filesInTreeOrder(buildTree(next.files))[0]?.path ?? null;
-          s.diffCursor = s.diffScroll = s.hscroll = 0;
+          s.diffCursor = s.diffScroll = s.diffSub = s.hscroll = 0;
         }
         const again = atKey ? treeRows(s).findIndex((r) => r.key === atKey) : -1;
         if (again >= 0) s.treeCursor = again;
@@ -459,7 +462,7 @@ export class App {
     const s = this.state;
     if (s.selected === path) return;
     s.selected = path;
-    s.diffCursor = s.diffScroll = s.hscroll = 0;
+    s.diffCursor = s.diffScroll = s.diffSub = s.hscroll = 0;
     this.syncTreeCursor();
     void this.loadFile();
   }
@@ -541,6 +544,9 @@ export class App {
     if (i < 0) return;
     s.diffCursor = i;
     s.diffScroll = Math.max(0, i - 5);
+    s.diffSub = 0;
+    // Wrapped lines show the match already.
+    if (s.wrap) return;
     // Long line: pan so the match shows, a little after the left edge.
     const col = untab(hitText(built, i, hit)).toLowerCase().indexOf(s.search.query.trim().toLowerCase());
     const cols = this.term?.cols ?? this.size?.cols ?? 80;
@@ -575,8 +581,16 @@ export class App {
       return [Math.max(0, c), Math.max(0, sc)] as const;
     };
     [s.treeCursor, s.treeScroll] = fitTo(s.treeCursor, s.treeScroll, treeRows(s).length, L.body - 1);
-    const built = diffRows(s);
-    [s.diffCursor, s.diffScroll] = fitTo(s.diffCursor, s.diffScroll, built?.rows.length ?? 0, L.diffBody);
+    // The diff scrolls by screen lines: a wrapped row is as tall as its text.
+    // A hidden diff pane (narrow terminal, file list showing) has no width to wrap to: its place is kept as is.
+    const flow = L.diffWidth > 0 ? diffFlow(s, L) : undefined;
+    if (flow) {
+      s.diffCursor = Math.max(0, Math.min(s.diffCursor, flow.count - 1));
+      const top = flow.follow({ i: s.diffScroll, sub: s.diffSub }, s.diffCursor);
+      s.diffScroll = top.i;
+      s.diffSub = top.sub;
+      s.hscroll = s.wrap ? 0 : Math.min(s.hscroll, flow.maxPan());
+    } else if (flow === null) s.diffCursor = s.diffScroll = s.diffSub = 0;
     const ss = s.search;
     const srows = searchRows(ss.result);
     const at = srows.findIndex((r) => r.t === "hit" && r.i === ss.cursor);
@@ -651,6 +665,15 @@ export class App {
         const i = at && after ? findRow(after, at) : -1;
         s.diffCursor = Math.max(0, i);
         s.diffScroll = Math.max(0, i - offset);
+        s.diffSub = 0;
+        return;
+      }
+      case "w": {
+        // The cursor's row stays where it is on screen; keepVisible re-flows the rest.
+        s.wrap = !s.wrap;
+        s.diffSub = 0;
+        s.hscroll = 0;
+        s.message = s.wrap ? "Long lines wrap." : "Long lines pan with ← →.";
         return;
       }
       case "<":
@@ -707,6 +730,7 @@ export class App {
     const rows = this.term?.rows ?? this.size?.rows ?? 24;
     const L = layoutFor(s, cols, rows);
     const wheel = event === "wheelup" ? -WHEEL_LINES : event === "wheeldown" ? WHEEL_LINES : 0;
+    const pan = event === "wheelleft" ? -WHEEL_COLS : event === "wheelright" ? WHEEL_COLS : 0;
     const click = event === "click";
     // A click elsewhere finishes typing in the filter or search line, as Enter would.
     if (click && s.filtering) this.filterKey("enter");
@@ -769,12 +793,18 @@ export class App {
       if (!click) return;
       const action = headerAction(s, cols, x);
       if (action === "mode") this.key("s");
+      else if (action === "wrap") this.key("w");
       else if (action === "base") this.key("b");
       else if (action === "head") this.key("h");
       else if (action === "pr") this.key("p");
       return;
     }
     if (bodyRow < 0 || bodyRow >= L.body) return;
+    // A sideways swipe pans the diff's long lines (wherever the pointer is: only the diff pans).
+    if (pan) {
+      if (!s.wrap && L.diffWidth > 0) s.hscroll = Math.max(0, s.hscroll + pan);
+      return;
+    }
 
     if (L.side > 0 && x < L.side) {
       if (s.search.open) {
@@ -814,25 +844,39 @@ export class App {
     }
 
     if (x >= L.diffLeft && L.diffWidth > 0) {
-      const built = diffRows(s);
-      if (!built) {
+      const flow = diffFlow(s, L);
+      if (!flow) {
         if (click) s.focus = "diff";
         return;
       }
+      const top = { i: s.diffScroll, sub: s.diffSub };
       if (wheel) {
-        const h = L.diffBody;
-        s.diffScroll = Math.max(0, Math.min(Math.max(0, built.rows.length - h), s.diffScroll + wheel));
-        s.diffCursor = Math.max(s.diffScroll, Math.min(s.diffScroll + h - 1, s.diffCursor));
+        this.scrollDiff(L, wheel);
         return;
       }
       if (!click) return;
       s.focus = "diff";
-      const i = s.diffScroll + bodyRow - 1;
-      const row = built.rows[i];
-      if (bodyRow === 0 || !row) return;
-      s.diffCursor = i;
+      const at = bodyRow === 0 ? undefined : flow.screen(top)[bodyRow - 1];
+      const row = at && flow.built.rows[at.i];
+      if (!at || !row) return;
+      s.diffCursor = at.i;
       if (row.t === "gap") this.expandGap(row.gap, gapAction(row.hidden, x - L.diffLeft));
     }
+  }
+
+  /**
+   * Scroll the diff by screen lines, the cursor following onto a row the pane shows whole
+   * (or the top row, when none fits): keepVisible then leaves the scroll as it is.
+   */
+  private scrollDiff(L: ReturnType<typeof layoutFor>, lines: number): void {
+    const s = this.state;
+    const flow = diffFlow(s, L);
+    if (!flow) return;
+    const next = flow.by({ i: s.diffScroll, sub: s.diffSub }, lines);
+    s.diffScroll = next.i;
+    s.diffSub = next.sub;
+    const whole = flow.whole(next);
+    if (!whole.includes(s.diffCursor)) s.diffCursor = whole.length ? (lines > 0 ? whole[0]! : whole[whole.length - 1]!) : next.i;
   }
 
   private moveBy(k: Key, page: number): number | null {
@@ -897,12 +941,24 @@ export class App {
     const s = this.state;
     const built = diffRows(s);
     if (!built) return;
+    // Wrapped rows are taller than one line: a page is a screen of lines, not of rows.
+    if (s.wrap && (k === "pageup" || k === "pagedown" || k === " ")) {
+      const L = layoutFor(s, this.term?.cols ?? this.size?.cols ?? 80, this.term?.rows ?? this.size?.rows ?? 24);
+      this.scrollDiff(L, (k === "pageup" ? -1 : 1) * Math.max(1, L.diffBody - 1));
+      return;
+    }
     const d = this.moveBy(k, this.page());
     if (d !== null) {
       s.diffCursor = clampMove(s.diffCursor, d, built.rows.length);
+      // Landing on the part-scrolled top row shows it from its first line.
+      if (s.diffCursor <= s.diffScroll) s.diffSub = 0;
       return;
     }
     const row = built.rows[s.diffCursor];
+    if (s.wrap && (k === "left" || k === "right")) {
+      s.message = "Long lines wrap: press w to pan them instead.";
+      return;
+    }
     switch (k) {
       case "left":
         s.hscroll = Math.max(0, s.hscroll - 8);

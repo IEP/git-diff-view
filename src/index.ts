@@ -14,7 +14,7 @@ import {
 } from "./server/HostGuard";
 
 const USAGE = `Usage: git-diff-view [repo] [--lan | --host <addr>] [--port <n>] [--allow-host <name>]...
-       git-diff-view [repo] --tui [--base <rev>] [--head <rev> | --pr <n>] [--unified]
+       git-diff-view [repo] --tui [--base <rev>] [--head <rev> | --pr <n>] [--unified] [--wrap]
 
   repo                 Repository to inspect (default: $REPO, then the current directory)
   --tui                Browse the diff in this terminal instead of starting the web server
@@ -22,6 +22,7 @@ const USAGE = `Usage: git-diff-view [repo] [--lan | --host <addr>] [--port <n>] 
                        :index name the working tree and the index
   --pr <n>             Open a GitHub pull request in --tui (needs gh)
   --unified            Start --tui in unified layout instead of side by side
+  --wrap               Start --tui with long lines wrapped (w toggles it)
   --lan                Listen on every interface (LAN, Tailscale, ...). Same as --host 0.0.0.0
   --host <addr>        Address to listen on (default: $HOST, then 127.0.0.1)
                        e.g. your Tailscale IP, to be reachable from the tailnet only
@@ -44,6 +45,7 @@ const { values: opts, positionals } = (() => {
         head: { type: "string" },
         pr: { type: "string" },
         unified: { type: "boolean" },
+        wrap: { type: "boolean" },
       },
     });
   } catch (e) {
@@ -76,7 +78,7 @@ if (opts.tui) {
     process.exit(1);
   }
   const { runTui } = await import("./tui/app");
-  await runTui(probe.stdout.toString().trim(), { base: opts.base, head: opts.head, pr, mode: opts.unified ? "unified" : "split" });
+  await runTui(probe.stdout.toString().trim(), { base: opts.base, head: opts.head, pr, mode: opts.unified ? "unified" : "split", wrap: opts.wrap ?? false });
   process.exit(0);
 }
 

@@ -5,8 +5,9 @@
 import { commitsInRange, layoutGraph, type GraphRow } from "@/lib/graph";
 import { buildTree, visibleRows, type DirNode, type VisibleRow } from "@/lib/tree";
 import { INDEX, isPseudoRev, PSEUDO_LABEL, WORKTREE, type CompareResponse, type GraphCommit, type FileChange, type FileDiffResponse, type PullResolved, type PullsResponse, type RefsResponse, type RepoInfo, type SearchHit, type SearchResponse } from "@/shared/api";
-import { inlineMarks, splitRows, unifiedRows, type Expansions, type ParsedPatch, type Range, type SplitRow, type UnifiedRow } from "./diffModel";
+import { inlineMarks, splitRows, unifiedRows, untab, type Expansions, type ParsedPatch, type Range, type SplitRow, type UnifiedRow } from "./diffModel";
 import type { SyntaxRun } from "./syntax";
+import { clean, width, wrapStarts } from "./ansi";
 
 export type Mode = "split" | "unified";
 export type Focus = "tree" | "diff";
@@ -101,8 +102,13 @@ export interface State {
   expanded: Map<string, Expansions>;
   mode: Mode;
   diffCursor: number;
+  /** The diff row at the top of the pane… */
   diffScroll: number;
+  /** …and how many of its wrapped lines are scrolled off above (0 without wrapping). */
+  diffSub: number;
   hscroll: number;
+  /** Long lines wrap to the pane's width instead of panning sideways. */
+  wrap: boolean;
 
   search: SearchState;
   picker: Picker | null;
@@ -113,13 +119,13 @@ export interface State {
   message: string | null;
 }
 
-export function initialState(root: string, opts: { base?: string; head?: string; pr?: number | null; mode?: Mode } = {}): State {
+export function initialState(root: string, opts: { base?: string; head?: string; pr?: number | null; mode?: Mode; wrap?: boolean } = {}): State {
   return {
     root, info: null, refs: null, fatal: null,
     base: opts.base ?? "", head: opts.head ?? "", pr: opts.pr ?? null, pull: null, pullError: null, pulls: null, pullsError: null,
     compare: null, compareError: null, loading: false,
     focus: "tree", sideWidth: null, resizing: false, filter: "", filtering: false, collapsed: new Set(), treeCursor: 0, treeScroll: 0, selected: null,
-    file: null, fileError: null, fileLoading: false, expanded: new Map(), mode: opts.mode ?? "split", diffCursor: 0, diffScroll: 0, hscroll: 0,
+    file: null, fileError: null, fileLoading: false, expanded: new Map(), mode: opts.mode ?? "split", diffCursor: 0, diffScroll: 0, diffSub: 0, hscroll: 0, wrap: opts.wrap ?? false,
     search: { open: false, editing: false, query: "", result: null, cursor: 0, scroll: 0, busy: false, error: null, jump: null },
     picker: null, graph: null, help: false, message: null,
   };
@@ -207,6 +213,204 @@ export function diffRows(state: State): DiffRows | null {
   const rows: DiffRows = layout === "split" ? { layout, rows: splitRows(unified), marks } : { layout, rows: unified, marks };
   rowsCache.set(f, { open, layout, rows });
   return rows;
+}
+
+// ---------------------------------------------------------------- diff flow
+
+/** The diff pane's columns for a file: line numbers, the split halves, and the text after gutter and sign. */
+export interface DiffMetrics {
+  readonly nw: number;
+  readonly leftW: number;
+  readonly rightW: number;
+  /** Text columns: unified, left half, right half. */
+  readonly text: number;
+  readonly leftText: number;
+  readonly rightText: number;
+}
+
+export function diffMetrics(file: FileView, w: number): DiffMetrics {
+  // Line numbers fit the longest file.
+  let maxLine = Math.max(file.oldLines?.length ?? 0, file.newLines?.length ?? 0);
+  for (const h of file.parsed.hunks) maxLine = Math.max(maxLine, h.oldStart + h.oldCount, h.newStart + h.newCount);
+  const nw = Math.max(3, String(maxLine).length);
+  const leftW = Math.max(0, Math.floor((w - 2) / 2));
+  const rightW = Math.max(0, w - 2 - leftW);
+  const halfText = (hw: number) => Math.max(0, hw - Math.min(hw, nw + 1) - 1);
+  return { nw, leftW, rightW, text: Math.max(0, w - 1 - (2 * nw + 2) - 1), leftText: halfText(leftW), rightText: halfText(rightW) };
+}
+
+/** Where each wrapped line of a diff row starts (see `wrapStarts`), per side. */
+export interface RowWrap {
+  readonly height: number;
+  readonly one: ReadonlyArray<number>;
+  readonly left: ReadonlyArray<number>;
+  readonly right: ReadonlyArray<number>;
+}
+
+const ONE: ReadonlyArray<number> = [0];
+const FLAT: RowWrap = { height: 1, one: ONE, left: ONE, right: ONE };
+
+export interface DiffPos {
+  readonly i: number;
+  readonly sub: number;
+}
+
+/** One line of the pane: row `i`, its wrapped line `sub`. */
+export interface ScreenLine extends DiffPos {
+  readonly wrap: RowWrap;
+}
+
+const longestCache = new WeakMap<DiffRows, number>();
+
+/**
+ * The diff's rows laid out at the pane's width: how tall each is once wrapped, scrolling
+ * by screen lines, and which row each screen line shows. Worked out per frame from the
+ * width, so a resize re-flows from the same top row and keeps the cursor on its line.
+ */
+export class DiffFlow {
+  private readonly wraps = new Map<number, RowWrap>();
+
+  constructor(
+    readonly built: DiffRows,
+    readonly m: DiffMetrics,
+    readonly wrap: boolean,
+    /** Screen lines in the pane. */
+    readonly body: number,
+  ) {}
+
+  get count(): number {
+    return this.built.rows.length;
+  }
+
+  at(i: number): RowWrap {
+    if (!this.wrap) return FLAT;
+    let w = this.wraps.get(i);
+    if (!w) {
+      const r = this.built.rows[i];
+      if (!r || r.t === "hunk" || r.t === "gap") w = FLAT;
+      else if (r.t === "line") {
+        const one = wrapStarts(untab(r.line.text), this.m.text);
+        w = { height: one.length, one, left: ONE, right: ONE };
+      } else {
+        const left = r.left ? wrapStarts(untab(r.left.text), this.m.leftText) : ONE;
+        const right = r.right ? wrapStarts(untab(r.right.text), this.m.rightText) : ONE;
+        w = { height: Math.max(left.length, right.length), one: ONE, left, right };
+      }
+      this.wraps.set(i, w);
+    }
+    return w;
+  }
+
+  height(i: number): number {
+    return this.at(i).height;
+  }
+
+  /** The furthest the pane can scroll: the last line on its bottom row. */
+  last(): DiffPos {
+    let room = this.body;
+    for (let i = this.count - 1; i >= 0; i--) {
+      const h = this.height(i);
+      if (h >= room) return { i, sub: h - room };
+      room -= h;
+    }
+    return { i: 0, sub: 0 };
+  }
+
+  clamp(p: DiffPos): DiffPos {
+    if (this.count === 0) return { i: 0, sub: 0 };
+    const i = Math.max(0, Math.min(p.i, this.count - 1));
+    const q = { i, sub: Math.max(0, Math.min(p.sub, this.height(i) - 1)) };
+    const end = this.last();
+    return q.i > end.i || (q.i === end.i && q.sub > end.sub) ? end : q;
+  }
+
+  /** `p` moved by `lines` screen lines (negative: up). */
+  by(p: DiffPos, lines: number): DiffPos {
+    let { i, sub } = p;
+    while (lines > 0 && i < this.count) {
+      const left = this.height(i) - 1 - sub;
+      if (lines <= left) {
+        sub += lines;
+        lines = 0;
+      } else {
+        lines -= left + 1;
+        i++;
+        sub = 0;
+      }
+    }
+    while (lines < 0) {
+      if (sub >= -lines) {
+        sub += lines;
+        lines = 0;
+      } else if (i === 0) {
+        sub = 0;
+        lines = 0;
+      } else {
+        lines += sub + 1;
+        i--;
+        sub = this.height(i) - 1;
+      }
+    }
+    return this.clamp({ i, sub });
+  }
+
+  /** The screen lines from `p` down, as many as fit (fewer at the end of the file). */
+  screen(p: DiffPos): Array<ScreenLine> {
+    const out: Array<ScreenLine> = [];
+    let sub = p.sub;
+    for (let i = p.i; i < this.count && out.length < this.body; i++, sub = 0) {
+      const wrap = this.at(i);
+      for (let k = sub; k < wrap.height && out.length < this.body; k++) out.push({ i, sub: k, wrap });
+    }
+    return out;
+  }
+
+  /** Rows wholly on screen from `p`, top to bottom. */
+  whole(p: DiffPos): Array<number> {
+    const lines = this.screen(p);
+    return lines.filter((l) => l.sub === 0 && lines.some((e) => e.i === l.i && e.sub === l.wrap.height - 1)).map((l) => l.i);
+  }
+
+  /**
+   * Scrolled from `p` just enough to show row `c`: whole when it fits, from its first line
+   * when it doesn't. The top row counts as shown even part scrolled off, so the wheel can
+   * move through it (keys that land the cursor there scroll its first line back).
+   */
+  follow(p: DiffPos, c: number): DiffPos {
+    let q = this.clamp(p);
+    const hc = this.height(c);
+    if (c < q.i) q = { i: c, sub: 0 };
+    else if (c > q.i) {
+      let lines = this.height(q.i) - q.sub;
+      for (let k = q.i + 1; k <= c && lines <= this.body; k++) lines += this.height(k);
+      if (lines > this.body) q = hc >= this.body ? { i: c, sub: 0 } : this.by({ i: c, sub: 0 }, hc - this.body);
+    }
+    return this.clamp(q);
+  }
+
+  /** How far long lines can pan: the widest one just shows its end. */
+  maxPan(): number {
+    let longest = longestCache.get(this.built);
+    if (longest === undefined) {
+      longest = 0;
+      for (const r of this.built.rows) {
+        if (r.t === "line") longest = Math.max(longest, textWidth(r.line.text));
+        else if (r.t === "pair") longest = Math.max(longest, textWidth(r.left?.text ?? ""), textWidth(r.right?.text ?? ""));
+      }
+      longestCache.set(this.built, longest);
+    }
+    const room = this.built.layout === "split" ? Math.min(this.m.leftText, this.m.rightText) : this.m.text;
+    return Math.max(0, longest - room + 1);
+  }
+}
+
+const textWidth = (raw: string) => width(clean(untab(raw)));
+
+/** The selected file's rows laid out for this pane size; null while there are none. */
+export function diffFlow(state: State, L: Layout): DiffFlow | null {
+  const built = diffRows(state);
+  if (!built || !state.file) return null;
+  return new DiffFlow(built, diffMetrics(state.file, L.diffWidth), state.wrap, L.diffBody);
 }
 
 /** The message drawn instead of rows, when there are none to draw. */

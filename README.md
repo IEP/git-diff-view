@@ -80,6 +80,7 @@ git-diff-view --tui                                  # main → working tree, in
 git-diff-view ~/code/app --tui --base v1.2 --head HEAD
 git-diff-view --tui --pr 123                         # a GitHub pull request (needs gh)
 git-diff-view --tui --unified                        # start in one column instead of side by side
+git-diff-view --tui --wrap                           # start with long lines wrapped
 bun src/index.ts --tui                               # from a checkout, without building
 ```
 
@@ -93,6 +94,7 @@ It has the file tree and filter, side-by-side or unified diffs with syntax colou
 | `,` / `.` or `Shift+F7` / `F7` | previous / next file |
 | `[ ]` | previous / next change in the file |
 | `← →` | scroll long lines sideways in the diff (`0` resets) |
+| `w` | wrap long lines to the pane's width instead; they re-flow when the window or sidebar is resized |
 | `b` / `h`, `x` | pick the base / head revision, swap them |
 | `p` | pick a pull request |
 | `c` | commit graph: `enter` diffs a commit against its parent, `b` / `h` make it the base / head; `A`, `B` and `┃` mark the current range |
@@ -100,7 +102,7 @@ It has the file tree and filter, side-by-side or unified diffs with syntax colou
 | `f` | filter files by path |
 | `s`, `r`, `q` | side by side ↔ unified, reload, quit |
 | `<` / `>`, `=` | narrower / wider sidebar, back to the automatic width (or drag the `│` divider) |
-| mouse | click a file, a `⋯` row (or its `↓ 20` / `↑ 20` buttons), a search hit or a picker entry; click the base / head (or the PR) in the top bar to change it, the layout name to switch it; drag the divider to resize the sidebar; the wheel scrolls the pane under the pointer |
+| mouse | click a file, a `⋯` row (or its `↓ 20` / `↑ 20` buttons), a search hit or a picker entry; click the base / head (or the PR) in the top bar to change it, `wrap` or the layout name to switch them; drag the divider to resize the sidebar; the wheel scrolls the pane under the pointer, and a sideways swipe (or shift + wheel) pans long lines |
 
 While it runs, the terminal sends mouse clicks to the viewer, so selecting text needs the terminal's override (usually Shift-drag, Option-drag in iTerm2 and Terminal.app).
 

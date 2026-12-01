@@ -78,14 +78,18 @@ export function decodeKeys(input: string): Array<Key> {
 }
 
 /**
- * SGR mouse report → "click", "release" or "drag" (left button), "wheelup" or
- * "wheeldown". Other buttons are ignored; shift / alt / ctrl don't matter.
+ * SGR mouse report → "click", "release" or "drag" (left button), or a wheel turn:
+ * "wheelup" / "wheeldown", and "wheelleft" / "wheelright" for a sideways swipe (buttons
+ * 66 / 67) or shift + wheel. Other buttons are ignored; alt / ctrl don't matter.
  */
 function mouseEvent(code: number, press: boolean): string | null {
+  const shift = (code & 4) !== 0;
   const motion = (code & 32) !== 0;
   const button = code & ~(4 | 8 | 16 | 32);
-  if (button === 64) return "wheelup";
-  if (button === 65) return "wheeldown";
+  if (button === 64) return shift ? "wheelleft" : "wheelup";
+  if (button === 65) return shift ? "wheelright" : "wheeldown";
+  if (button === 66) return "wheelleft";
+  if (button === 67) return "wheelright";
   if (button !== 0) return null;
   if (motion) return "drag";
   return press ? "click" : "release";

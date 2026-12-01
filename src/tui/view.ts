@@ -5,7 +5,7 @@
 import { segments, untab, type DiffLine, type Side } from "./diffModel";
 import type { SyntaxKind, SyntaxRun } from "./syntax";
 import { clean, ellipsize, ellipsizeStart, fit, width, type Span, type Style } from "./ansi";
-import { diffRows, emptyMessage, graphMarks, graphRows, layoutFor, layoutOf, pickerItems, revLabel, searchRows, selectedFile, treeRows, type Layout, type State } from "./state";
+import { diffFlow, emptyMessage, graphMarks, graphRows, layoutFor, pickerItems, revLabel, searchRows, selectedFile, treeRows, type Layout, type State } from "./state";
 import { graphCells } from "./graph";
 
 // 256-colour palette, tuned for dark terminals.
@@ -44,10 +44,10 @@ export function frame(state: State, cols: number, rows: number): Array<string> {
 // ---------------------------------------------------------------- header / footer
 
 /** What clicking a part of the header does. */
-export type HeaderAction = "base" | "head" | "pr" | "mode";
+export type HeaderAction = "base" | "head" | "pr" | "wrap" | "mode";
 type HeaderSpan = Span & { readonly action?: HeaderAction };
 
-function headerParts(state: State): { left: Array<HeaderSpan>; right: string } {
+function headerParts(state: State): { left: Array<HeaderSpan>; right: Array<HeaderSpan> } {
   const name = state.info?.name ?? state.root.split("/").pop() ?? "";
   const left: Array<HeaderSpan> = [{ text: ` ${name} `, style: { ...bar, bold: true, fg: C.accent } }];
   if (state.pr !== null) {
@@ -63,25 +63,37 @@ function headerParts(state: State): { left: Array<HeaderSpan>; right: string } {
     const del = files.reduce((n, f) => n + f.deletions, 0);
     left.push({ text: `  ${files.length} file${files.length === 1 ? "" : "s"} `, style: { ...bar, fg: C.dim } }, { text: `+${add}`, style: { ...bar, fg: C.add } }, { text: " ", style: bar }, { text: `−${del}`, style: { ...bar, fg: C.del } });
   }
-  return { left, right: ` ${state.loading ? "loading… " : ""}${state.mode === "split" ? "side by side" : "unified"} ` };
+  const right: Array<HeaderSpan> = [];
+  if (state.loading) right.push({ text: " loading…", style: { ...bar, fg: C.dim } });
+  right.push(
+    { text: " wrap ", style: { ...bar, fg: state.wrap ? C.accent : C.dim, bold: state.wrap }, action: "wrap" },
+    { text: "·", style: { ...bar, fg: C.rule } },
+    { text: ` ${state.mode === "split" ? "side by side" : "unified"} `, style: { ...bar, fg: C.dim }, action: "mode" },
+  );
+  return { left, right };
 }
+
+const spansWidth = (spans: ReadonlyArray<Span>) => spans.reduce((n, s) => n + width(clean(s.text)), 0);
 
 function header(state: State, cols: number): string {
   const { left, right } = headerParts(state);
-  return fit(left, Math.max(0, cols - width(right)), bar) + fit([{ text: right, style: { ...bar, fg: C.dim } }], Math.min(cols, width(right)), bar);
+  const rw = spansWidth(right);
+  return fit(left, Math.max(0, cols - rw), bar) + fit(right, Math.min(cols, rw), bar);
 }
 
 /** The header action under a 0-based column, laid out exactly as `header` draws it. */
 export function headerAction(state: State, cols: number, x: number): HeaderAction | null {
   const { left, right } = headerParts(state);
-  if (x >= cols - width(right)) return "mode";
-  let at = 0;
-  for (const span of left) {
-    const w = width(clean(span.text));
-    if (x >= at && x < at + w) return span.action ?? null;
-    at += w;
-  }
-  return null;
+  const rw = spansWidth(right);
+  const hit = (spans: ReadonlyArray<HeaderSpan>, at: number): HeaderAction | null => {
+    for (const span of spans) {
+      const w = width(clean(span.text));
+      if (x >= at && x < at + w) return span.action ?? null;
+      at += w;
+    }
+    return null;
+  };
+  return x >= cols - rw ? hit(right, Math.max(0, cols - rw)) : hit(left, 0);
 }
 
 function footer(state: State, cols: number): string {
@@ -98,7 +110,7 @@ function footer(state: State, cols: number): string {
         ? "↑↓ hits · enter open · n/N next/prev · / edit · tab diff · esc close"
         : state.focus === "tree"
           ? "↑↓ move · ←→ fold · enter open · tab diff · f filter · / search · b/h base/head · c commits · p PRs · s layout · ? help · q quit"
-          : "↑↓ scroll · ←→ pan · enter expand · [ ] hunk · , . file · tab tree · / search · c commits · s layout · ? help · q quit";
+          : `↑↓ scroll · ${state.wrap ? "" : "←→ pan · "}enter expand · [ ] hunk · , . file · tab tree · / search · c commits · s layout · w wrap · ? help · q quit`;
   return fit([{ text: ` ${hints}`, style: { ...bar, fg: C.dim } }], cols, bar);
 }
 
@@ -238,25 +250,29 @@ function diffPane(state: State, L: Layout): Array<string> {
     const failed = empty === state.compareError || empty === state.fileError;
     return [...out, ...message(h, w, empty, failed ? C.error : C.dim)];
   }
-  const built = diffRows(state);
+  const flow = diffFlow(state, L);
   const file = state.file;
-  if (!built || !file) return [...out, ...message(h, w, "")];
+  if (!flow || !file) return [...out, ...message(h, w, "")];
+  const built = flow.built;
+  const m = flow.m;
   const docs = file.syntax;
   const runs = (side: "old" | "new", n: number): ReadonlyArray<SyntaxRun> | null | undefined => (side === "old" ? docs?.old : docs?.new)?.runs[n - 1];
   const query = state.search.open ? state.search.query.trim() : "";
   const jump = state.search.jump && state.search.jump.path === file.path ? state.search.jump : null;
-
-  // Line numbers fit the longest file.
-  const maxLine = Math.max(file.oldLines?.length ?? 0, file.newLines?.length ?? 0, ...file.parsed.hunks.map((h) => Math.max(h.oldStart + h.oldCount, h.newStart + h.newCount)));
-  const nw = Math.max(3, String(maxLine).length);
+  const nw = m.nw;
+  const lines = flow.screen({ i: state.diffScroll, sub: state.diffSub });
+  // Wrapped: each line shows its slice; otherwise the whole row, panned.
+  const cut = (starts: ReadonlyArray<number>, k: number): Cut => (state.wrap ? { starts, k } : { skip: state.hscroll });
 
   for (let r = 0; r < h; r++) {
-    const i = state.diffScroll + r;
-    const row = built.rows[i];
-    if (!row) {
+    const at = lines[r];
+    if (!at) {
       out.push(fit([], w));
       continue;
     }
+    const i = at.i;
+    const first = at.sub === 0;
+    const row = built.rows[i]!;
     const isCursor = focused && i === state.diffCursor;
     const mark: Span = { text: isCursor ? "▌" : " ", style: { fg: C.cursorMark } };
     if (row.t === "hunk") {
@@ -269,22 +285,24 @@ function diffPane(state: State, L: Layout): Array<string> {
     }
     if (row.t === "line") {
       const line = row.line;
-      const jumped = jump !== null && (jump.side === "old" ? line.old === jump.line && line.kind === "del" : line.new === jump.line && line.kind === "add");
-      const gutter = `${line.old === null ? "".padStart(nw) : String(line.old).padStart(nw)} ${line.new === null ? "".padStart(nw) : String(line.new).padStart(nw)} `;
-      const textW = Math.max(0, w - 1 - width(gutter));
-      out.push(fit([isCursor ? mark : jumped ? { text: "▌", style: { fg: C.jumpMark } } : mark, { text: gutter, style: { fg: C.gutter, bg: lineBg(line.kind) } }], 1 + width(gutter)) + lineText(line.kind, line.text, line.kind === "del" ? "old" : "new", line.kind === "del" ? line.old! : line.new!, built.marks, query, runs, textW, state.hscroll));
+      const jumped = first && jump !== null && (jump.side === "old" ? line.old === jump.line && line.kind === "del" : line.new === jump.line && line.kind === "add");
+      const gw = 2 * nw + 2;
+      const gutter = first ? `${line.old === null ? "".padStart(nw) : String(line.old).padStart(nw)} ${line.new === null ? "".padStart(nw) : String(line.new).padStart(nw)} ` : "";
+      const textW = Math.max(0, w - 1 - gw);
+      out.push(fit([isCursor ? mark : jumped ? { text: "▌", style: { fg: C.jumpMark } } : mark, { text: gutter, style: { fg: C.gutter, bg: lineBg(line.kind) } }], 1 + gw, { bg: lineBg(line.kind) }) + lineText(line.kind, line.text, line.kind === "del" ? "old" : "new", line.kind === "del" ? line.old! : line.new!, built.marks, query, runs, textW, cut(at.wrap.one, at.sub)));
       continue;
     }
     // Side by side: the left half is the base file, the right half the head file.
-    const leftW = Math.floor((w - 2) / 2);
-    const rightW = w - 2 - leftW;
-    const jumpedLeft = jump !== null && jump.side === "old" && row.left?.kind === "del" && row.left.n === jump.line;
-    const jumpedRight = jump !== null && jump.side === "new" && row.right?.kind === "add" && row.right.n === jump.line;
-    const m = isCursor ? mark : jumpedLeft || jumpedRight ? { text: "▌", style: { fg: C.jumpMark } } : mark;
-    out.push(fit([m], 1) + half(row.left, "old", leftW, nw, built.marks, query, runs, state.hscroll) + fit([{ text: "│", style: { fg: C.rule } }], 1) + half(row.right, "new", rightW, nw, built.marks, query, runs, state.hscroll));
+    const jumpedLeft = first && jump !== null && jump.side === "old" && row.left?.kind === "del" && row.left.n === jump.line;
+    const jumpedRight = first && jump !== null && jump.side === "new" && row.right?.kind === "add" && row.right.n === jump.line;
+    const mk = isCursor ? mark : jumpedLeft || jumpedRight ? { text: "▌", style: { fg: C.jumpMark } } : mark;
+    out.push(fit([mk], 1) + half(row.left, "old", m.leftW, nw, built.marks, query, runs, cut(at.wrap.left, at.sub)) + fit([{ text: "│", style: { fg: C.rule } }], 1) + half(row.right, "new", m.rightW, nw, built.marks, query, runs, cut(at.wrap.right, at.sub)));
   }
   return out;
 }
+
+/** Which part of a line to draw: panned by `skip` columns, or wrapped line `k` of those starting at `starts`. */
+type Cut = { readonly skip: number } | { readonly starts: ReadonlyArray<number>; readonly k: number };
 
 /** What clicking part of a `⋯` row does: 20 more lines from its top or bottom, or all. */
 export type GapAction = "down" | "up" | "all";
@@ -324,12 +342,13 @@ function half(
   marks: Map<string, Array<readonly [number, number]>>,
   query: string,
   runs: (side: "old" | "new", n: number) => ReadonlyArray<SyntaxRun> | null | undefined,
-  hscroll: number,
+  cut: Cut,
 ): string {
   if (!side) return fit([], w, { bg: C.emptySide });
-  const gutter = `${String(side.n).padStart(nw)} `;
-  const gw = Math.min(w, width(gutter));
-  return fit([{ text: gutter, style: { fg: C.gutter, bg: lineBg(side.kind) } }], gw) + lineText(side.kind, side.text, which, side.n, marks, query, runs, w - gw, hscroll);
+  const gw = Math.min(w, nw + 1);
+  const first = !("starts" in cut) || cut.k === 0;
+  const bg = lineBg(side.kind);
+  return fit([{ text: first ? `${String(side.n).padStart(nw)} ` : "", style: { fg: C.gutter, bg } }], gw, { bg }) + lineText(side.kind, side.text, which, side.n, marks, query, runs, w - gw, cut);
 }
 
 function lineText(
@@ -341,13 +360,24 @@ function lineText(
   query: string,
   runs: (side: "old" | "new", n: number) => ReadonlyArray<SyntaxRun> | null | undefined,
   w: number,
-  hscroll: number,
+  cut: Cut,
 ): string {
   if (w <= 0) return "";
   const bg = lineBg(kind);
-  const word = kind === "add" ? C.addWord : kind === "del" ? C.delWord : undefined;
-  const sign = kind === "add" ? "+" : kind === "del" ? "-" : " ";
   const text = untab(raw);
+  let skip: number;
+  let take = w - 1;
+  let first = true;
+  if ("starts" in cut) {
+    // The shorter side of a wrapped pair: blank below its last line.
+    if (cut.k >= cut.starts.length) return fit([], w, { bg });
+    skip = cut.starts[cut.k]!;
+    first = cut.k === 0;
+    // Exactly this line's slice: a wide character that didn't fit is drawn on the next line only.
+    take = Math.min(take, (cut.starts[cut.k + 1] ?? width(clean(text))) - skip);
+  } else skip = cut.skip;
+  const word = kind === "add" ? C.addWord : kind === "del" ? C.delWord : undefined;
+  const sign = !first ? " " : kind === "add" ? "+" : kind === "del" ? "-" : " ";
   const changed = kind === "ctx" ? undefined : marks.get(`${kind}${n}`);
   const spans: Array<Span> = [];
   for (const seg of segments(text, changed, query, runs(side, n))) {
@@ -356,7 +386,7 @@ function lineText(
       : { bg: seg.changed ? word : bg, fg: seg.kind ? SYNTAX[seg.kind] : undefined };
     spans.push({ text: seg.text, style });
   }
-  return fit([{ text: sign, style: { bg, fg: kind === "add" ? C.add : kind === "del" ? C.del : C.gutter } }], 1) + fit(spans, w - 1, { bg }, hscroll);
+  return fit([{ text: sign, style: { bg, fg: kind === "add" ? C.add : kind === "del" ? C.del : C.gutter } }], 1) + fit(spans, take, { bg }, skip) + (take < w - 1 ? fit([], w - 1 - take, { bg }) : "");
 }
 
 // ---------------------------------------------------------------- commit graph
@@ -443,10 +473,11 @@ const HELP: ReadonlyArray<readonly [string, string]> = [
   ["n / N", "next / previous search hit"],
   [", .", "previous / next file (also Shift+F7 / F7)"],
   ["s", "side by side ↔ unified"],
+  ["w", "wrap long lines to the pane's width (follows window resizes)"],
   ["< >  =", "narrower / wider sidebar, automatic width (or drag the │ divider)"],
   ["r", "reload now (live comparisons also refresh every 2 s)"],
   ["q  ctrl+c", "quit"],
-  ["mouse", "click a file, a ⋯ row, a search hit or a picker entry; click the revisions or the layout in the top bar; the wheel scrolls"],
+  ["mouse", "click a file, a ⋯ row, a search hit or a picker entry; click the revisions, wrap or the layout in the top bar; the wheel scrolls, shift+wheel or a sideways swipe pans long lines"],
   ["", ""],
   ["", "File list"],
   ["↑ ↓  j k", "move · Home / End"],
@@ -456,7 +487,7 @@ const HELP: ReadonlyArray<readonly [string, string]> = [
   ["", ""],
   ["", "Diff"],
   ["↑ ↓  j k", "move · PgUp / PgDn · g / G top / bottom"],
-  ["← →", "scroll long lines sideways (0 resets)"],
+  ["← →", "scroll long lines sideways (0 resets; off while wrapping)"],
   ["[ ]", "previous / next change"],
   ["enter", "on a ⋯ row: show the hidden lines (J / K, or click ↓ 20 / ↑ 20: 20 more from the top / bottom)"],
 ];
