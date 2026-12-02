@@ -5,6 +5,7 @@
  * 1 ms per KB, so the viewer runs it in a worker (`syntaxWorker.ts`).
  */
 import { common, createLowlight } from "lowlight";
+import { markdown } from "@/shared/markdownGrammar";
 
 /** What a token is, reduced to the few kinds the terminal colours. */
 export type SyntaxKind = "keyword" | "string" | "number" | "comment" | "function" | "type" | "attr" | "tag" | "meta";
@@ -17,7 +18,7 @@ export const MAX_SYNTAX_CHARS = 2 * 1024 * 1024;
 /** Lines over this are left plain (minified code, data). */
 const MAX_LINE = 2_000;
 
-const lowlight = createLowlight(common);
+const lowlight = createLowlight({ ...common, markdown });
 
 /** The grammar for a path, by extension (or name, for `Makefile`), or null. */
 export function languageFor(path: string): string | null {

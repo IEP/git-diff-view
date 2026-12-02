@@ -156,6 +156,24 @@ describe("syntax colors", () => {
     expect(text(2, "string")).toEqual(["y`"]);
   });
 
+  test("markdown: an indented list continuation isn't code, a fence still is", () => {
+    const lines = [
+      "- **Bend:**",
+      "  - Mark law parameters when a proof passes them to several",
+      "    lemmas.",
+      "  - Constructor names are global, so prefix them.",
+      "",
+      "```",
+      "bunx tsc -b",
+      "```",
+    ];
+    const runs = highlightLines("md", lines);
+    const kinds = (i: number) => runs[i]!.map((r) => r[2]);
+    expect(kinds(2)).toEqual([]);
+    expect(kinds(3)).toEqual(["tag"]); // just the bullet
+    expect(kinds(6)).toEqual(["string"]);
+  });
+
   test("a whole file at once: a comment spanning a blank line stays a comment", () => {
     const lines = ["/* start", "", "still comment */", "const x = 1;"];
     const runs = highlightFile("ts", lines)!;

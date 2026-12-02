@@ -138,6 +138,7 @@ src/server/GitHub.ts     GitHub service: remote detection, PR list / resolve via
 src/server/Api.ts        HttpRouter routes, schema-validated query params
 src/shared/api.ts        Wire types shared by server and client
 src/shared/gitText.ts    Pure git-output parsers (name-status, numstat, log, -U0 patch, remotes)
+src/shared/markdownGrammar.ts  Markdown grammar without indented code blocks (both viewers)
 src/lib/tree.ts          Changed files → compacted directory tree
 src/lib/graph.ts         Commit graph lane layout, A..B range
 src/lib/refs.ts          The comparison a fresh viewer opens on (web and terminal)

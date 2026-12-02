@@ -1,4 +1,5 @@
 import { DiffModeEnum, DiffView } from "@git-diff-view/react";
+import { highlighter } from "@git-diff-view/lowlight";
 import "@git-diff-view/react/styles/diff-view-pure.css";
 import { useEffect, useMemo, useRef } from "react";
 import { ArrowRightIcon, ChevronDownIcon, ChevronUpIcon, CopyIcon, FileWarningIcon, Loader2Icon } from "lucide-react";
@@ -8,7 +9,11 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { api, useHeldAsync } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import type { FileChange, FileDiffResponse, SearchHit } from "@/shared/api";
+import { markdown } from "@/shared/markdownGrammar";
 import { STATUS_STYLE } from "./FileTree";
+
+// DiffView's default highlighter; swap in the Markdown grammar that leaves indented lines alone.
+highlighter.getHighlighterEngine().register({ markdown });
 
 interface DiffPaneProps {
   readonly baseSha: string;
