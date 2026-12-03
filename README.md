@@ -55,7 +55,7 @@ Then open the printed URL. It opens on `main` (or `master`, …) → **Working t
 | Next / previous file | F7 / Shift+F7, or the arrows in the diff header |
 | Filter | Box above the tree (Esc to clear, ↓ to jump into the tree) |
 | Search changes | **⌘⇧F** / **Ctrl+Shift+F** or the 🔍 button: find text in the added and removed lines of the whole comparison. ↑ ↓ / Enter or click jump to the line, matches are highlighted in the diff, Esc clears then closes. See *Search* below |
-| Layout | Side-by-side or unified, line wrap, light/dark theme |
+| Layout | Side-by-side or unified (diffs that only add or only remove lines always show unified), line wrap, light/dark theme |
 
 The top row of the graph is the **working tree** (dashed dot, with the number of uncommitted files), drawn on top of HEAD: drag **B** onto it to include uncommitted work, or click it to see just the uncommitted changes against your branch.
 

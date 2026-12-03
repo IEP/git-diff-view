@@ -4,7 +4,7 @@
  */
 import { commitsInRange, layoutGraph, type GraphRow } from "@/lib/graph";
 import { buildTree, visibleRows, type DirNode, type VisibleRow } from "@/lib/tree";
-import { INDEX, isPseudoRev, PSEUDO_LABEL, WORKTREE, type CompareResponse, type GraphCommit, type FileChange, type FileDiffResponse, type PullResolved, type PullsResponse, type RefsResponse, type RepoInfo, type SearchHit, type SearchResponse } from "@/shared/api";
+import { INDEX, isOneSided, isPseudoRev, PSEUDO_LABEL, WORKTREE, type CompareResponse, type GraphCommit, type FileChange, type FileDiffResponse, type PullResolved, type PullsResponse, type RefsResponse, type RepoInfo, type SearchHit, type SearchResponse } from "@/shared/api";
 import { inlineMarks, splitRows, unifiedRows, untab, type Expansions, type ParsedPatch, type Range, type SplitRow, type UnifiedRow } from "./diffModel";
 import type { SyntaxRun } from "./syntax";
 import { clean, width, wrapStarts } from "./ansi";
@@ -187,12 +187,12 @@ export const selectedFile = (state: State): FileChange | null => state.compare?.
 // ---------------------------------------------------------------- diff rows
 
 /**
- * A new or deleted file has one side: side by side would leave half the pane empty,
- * so it gets one column, as on the web.
+ * Only additions or only deletions (new and deleted files included): side by side
+ * would leave half the pane empty, so it gets one column, as on the web.
  */
 export function layoutOf(state: State): Mode {
-  const status = selectedFile(state)?.status;
-  return status === "added" || status === "deleted" ? "unified" : state.mode;
+  const file = selectedFile(state);
+  return file && isOneSided(file) ? "unified" : state.mode;
 }
 
 export type DiffRows =

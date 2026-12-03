@@ -65,6 +65,13 @@ export interface FileChange {
   readonly binary: boolean;
 }
 
+/**
+ * Only added or only removed lines (new and deleted files included): side by side
+ * would leave one half empty, so both viewers show these in one column.
+ */
+export const isOneSided = (file: Pick<FileChange, "additions" | "deletions">): boolean =>
+  file.additions === 0 || file.deletions === 0;
+
 export interface CompareResponse {
   readonly base: ResolvedRef;
   readonly head: ResolvedRef;

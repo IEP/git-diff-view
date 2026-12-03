@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { api, useHeldAsync } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import type { FileChange, FileDiffResponse, SearchHit } from "@/shared/api";
+import { isOneSided, type FileChange, type FileDiffResponse, type SearchHit } from "@/shared/api";
 import { markdown } from "@/shared/markdownGrammar";
 import { STATUS_STYLE } from "./FileTree";
 
@@ -198,10 +198,9 @@ function DiffBody({
     return <Centered>{reason}</Centered>;
   }
 
-  // A new (or deleted) file has only one side, so split view would leave half
-  // the pane empty. Show it as a single full-width column instead.
-  const oneSided = file.status === "added" || file.status === "deleted";
-  const viewMode = oneSided || mode === "unified" ? DiffModeEnum.Unified : DiffModeEnum.Split;
+  // Only additions or only deletions (new and deleted files included): split view
+  // would leave half the pane empty. Show a single full-width column instead.
+  const viewMode = isOneSided(file) || mode === "unified" ? DiffModeEnum.Unified : DiffModeEnum.Split;
   return (
     <>
       {diff.tooLarge && (

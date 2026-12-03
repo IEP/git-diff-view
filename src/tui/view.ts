@@ -5,7 +5,7 @@
 import { segments, untab, type DiffLine, type Side } from "./diffModel";
 import type { SyntaxKind, SyntaxRun } from "./syntax";
 import { clean, ellipsize, ellipsizeStart, fit, width, type Span, type Style } from "./ansi";
-import { diffFlow, emptyMessage, graphMarks, graphRows, layoutFor, pickerItems, revLabel, searchRows, selectedFile, treeRows, type Layout, type State } from "./state";
+import { diffFlow, emptyMessage, graphMarks, graphRows, layoutFor, layoutOf, pickerItems, revLabel, searchRows, selectedFile, treeRows, type Layout, type State } from "./state";
 import { graphCells } from "./graph";
 
 // 256-colour palette, tuned for dark terminals.
@@ -68,7 +68,7 @@ function headerParts(state: State): { left: Array<HeaderSpan>; right: Array<Head
   right.push(
     { text: " wrap ", style: { ...bar, fg: state.wrap ? C.accent : C.dim, bold: state.wrap }, action: "wrap" },
     { text: "·", style: { ...bar, fg: C.rule } },
-    { text: ` ${state.mode === "split" ? "side by side" : "unified"} `, style: { ...bar, fg: C.dim }, action: "mode" },
+    { text: ` ${layoutOf(state) === "split" ? "side by side" : "unified"} `, style: { ...bar, fg: C.dim }, action: "mode" },
   );
   return { left, right };
 }

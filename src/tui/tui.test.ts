@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { clean, fit, wrapStarts } from "./ansi";
 import { App } from "./app";
-import { layoutFor } from "./state";
+import type { CompareResponse, FileChange } from "@/shared/api";
+import { initialState, layoutFor, layoutOf } from "./state";
 import { decodeKeys } from "./term";
 
 const plain = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
@@ -27,6 +28,22 @@ describe("decodeKeys", () => {
   });
   test("pasted text arrives as characters, without its line breaks", () => {
     expect(decodeKeys("\x1b[200~a\nb\x1b[201~")).toEqual(["a", " ", "b"]);
+  });
+});
+
+describe("layoutOf", () => {
+  const file = (path: string, status: FileChange["status"], additions: number, deletions: number): FileChange =>
+    ({ status, path, oldPath: null, similarity: null, additions, deletions, binary: false });
+  const files = [file("both.ts", "modified", 2, 1), file("plus.ts", "modified", 3, 0), file("minus.ts", "modified", 0, 4), file("new.ts", "added", 5, 0)];
+  const state = initialState("/r", { mode: "split" });
+  state.compare = { files } as unknown as CompareResponse;
+
+  test("shows one-sided diffs in one column, mixed ones in the chosen layout", () => {
+    const at = (path: string) => layoutOf({ ...state, selected: path });
+    expect(at("both.ts")).toBe("split");
+    expect(at("plus.ts")).toBe("unified");
+    expect(at("minus.ts")).toBe("unified");
+    expect(at("new.ts")).toBe("unified");
   });
 });
 
@@ -117,6 +134,19 @@ describe("terminal viewer (real repository)", () => {
     app.key(".");
     await app.loadFile();
     expect(app.state.selected).not.toBe("app.ts");
+  });
+
+  test("the status bar names the layout on screen, not just the preference", async () => {
+    const app = await open();
+    const bar = () => plain(app.frame(100, 30)[0]!);
+    app.select("app.ts");
+    await app.loadFile();
+    expect(bar()).toContain("side by side");
+    app.select("new.txt");
+    await app.loadFile();
+    expect(app.state.mode).toBe("split");
+    expect(bar()).toContain("unified");
+    expect(bar()).not.toContain("side by side");
   });
 
   test("search finds changed lines and jumps to them", async () => {
