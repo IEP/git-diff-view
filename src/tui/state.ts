@@ -97,6 +97,8 @@ export interface State {
   sideWidth: number | null;
   /** The divider is being dragged. */
   resizing: boolean;
+  /** The minimap is being dragged. */
+  mapping: boolean;
   filter: string;
   /** Typing in the filter line. */
   filtering: boolean;
@@ -135,7 +137,7 @@ export function initialState(root: string, opts: { base?: string; head?: string;
     root, info: null, refs: null, fatal: null,
     base: opts.base ?? "", head: opts.head ?? "", pr: opts.pr ?? null, pull: null, pullError: null, pulls: null, pullsError: null,
     compare: null, compareError: null, loading: false,
-    focus: "tree", sideWidth: null, resizing: false, filter: "", filtering: false, collapsed: new Set(), treeCursor: 0, treeScroll: 0, selected: null,
+    focus: "tree", sideWidth: null, resizing: false, mapping: false, filter: "", filtering: false, collapsed: new Set(), treeCursor: 0, treeScroll: 0, selected: null,
     file: null, fileError: null, fileLoading: false, expanded: new Map(), mode: opts.mode ?? "split", diffCursor: 0, diffScroll: 0, diffSub: 0, hscroll: 0, wrap: opts.wrap ?? false,
     search: { open: false, editing: false, query: "", result: null, cursor: 0, scroll: 0, busy: false, error: null, jump: null },
     picker: null, graph: null, setup: null, help: false, message: null,
@@ -153,6 +155,8 @@ export interface Layout {
   readonly side: number;
   readonly diffLeft: number;
   readonly diffWidth: number;
+  /** The minimap's column at the diff pane's right edge: 1, or 0 when the pane is too narrow. */
+  readonly map: number;
   /** Diff text rows, below the file header. */
   readonly diffBody: number;
 }
@@ -163,8 +167,12 @@ export function layoutFor(state: State, cols: number, rows: number): Layout {
   const narrow = cols < 70;
   const side = narrow ? (state.focus === "tree" ? cols : 0) : sideWidth(state.sideWidth ?? Math.min(48, Math.max(22, Math.round(cols * 0.28))), cols);
   const diffLeft = side === 0 ? 0 : side + 1;
-  return { cols, rows, body, side, diffLeft, diffWidth: Math.max(0, cols - diffLeft), diffBody: Math.max(1, body - 1) };
+  const diffWidth = Math.max(0, cols - diffLeft);
+  return { cols, rows, body, side, diffLeft, diffWidth, map: diffWidth >= MIN_MAP_PANE ? 1 : 0, diffBody: Math.max(1, body - 1) };
 }
+
+/** Narrower diff panes keep every column for the text. */
+const MIN_MAP_PANE = 30;
 
 /** The sidebar's width kept within reach: room for names, and for the diff beside it. */
 export const sideWidth = (want: number, cols: number) => Math.max(MIN_SIDE, Math.min(Math.round(want), cols - MIN_DIFF - 1));
@@ -421,7 +429,7 @@ const textWidth = (raw: string) => width(clean(untab(raw)));
 export function diffFlow(state: State, L: Layout): DiffFlow | null {
   const built = diffRows(state);
   if (!built || !state.file) return null;
-  return new DiffFlow(built, diffMetrics(state.file, L.diffWidth), state.wrap, L.diffBody);
+  return new DiffFlow(built, diffMetrics(state.file, L.diffWidth - L.map), state.wrap, L.diffBody);
 }
 
 /** The message drawn instead of rows, when there are none to draw. */

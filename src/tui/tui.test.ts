@@ -376,6 +376,32 @@ describe("terminal viewer: wrapping and panning", () => {
     expect(bottom[28]).toContain("line 29");
   });
 
+  test("the minimap marks changes in the last column; clicking and dragging it scrolls", async () => {
+    const app = await open(100, 12);
+    check(app, 100, 12);
+    // Rows 2.. of the screen are the diff body (0: top bar, 1: file header); the minimap is the last column.
+    const column = () => app.frame(100, 12).slice(2, 11).map((r) => [...plain(r)].at(-1)).join("");
+    // Every third line changes here, so each cell both removes (red left half) and adds (green behind it).
+    expect(column()).toBe("▌".repeat(9));
+    // The cells for the rows on screen are bright, the rest dimmed.
+    expect(app.frame(100, 12)[2]).toMatch(/38;5;174;48;5;114m▌[^▌]*$/);
+    expect(app.frame(100, 12)[10]).toMatch(/38;5;131;48;5;65m▌[^▌]*$/);
+    expect(app.state.diffScroll).toBe(0);
+    // Press on the bottom cell (1-based y 11): the end of the file comes into view.
+    app.key("mouse click 100 11");
+    expect(app.state.mapping).toBe(true);
+    expect(check(app, 100, 12)).toContain("line 29");
+    // Drag up to the top cell and let go: back at the top.
+    app.key("mouse drag 100 3");
+    app.key("mouse release 100 3");
+    expect(app.state.mapping).toBe(false);
+    app.frame(100, 12);
+    expect(app.state.diffScroll).toBe(0);
+    // A drag that didn't start on the minimap doesn't scroll.
+    app.key("mouse drag 100 11");
+    expect(app.state.diffScroll).toBe(0);
+  });
+
   test("in a short pane the wheel and PgDn get through rows taller than most of it", async () => {
     const app = await open(70, 9);
     app.key("w");

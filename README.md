@@ -56,6 +56,7 @@ Then open the printed URL. It opens on `main` (or `master`, …) → **Working t
 | Filter | Box above the tree (Esc to clear, ↓ to jump into the tree) |
 | Search changes | **⌘⇧F** / **Ctrl+Shift+F** or the 🔍 button: find text in the added and removed lines of the whole comparison. ↑ ↓ / Enter or click jump to the line, matches are highlighted in the diff, Esc clears then closes. See *Search* below |
 | Hooks and config | The hook button in the header: the hooks git would run (from `core.hooksPath` or `.git/hooks`, samples skipped, non-executable ones marked), `git config --local` with possible credentials hidden, and `info/exclude` |
+| Minimap | The strip at the diff's right edge shows every added (green) and removed (red) line of the file at its place, and a box for the part on screen. Click to jump there, drag the box (or anywhere on the strip) to scroll. In side-by-side view removed lines sit in its left half, added in its right |
 | Layout | Side-by-side or unified (diffs that only add or only remove lines always show unified), line wrap, light/dark theme |
 
 The top row of the graph is the **working tree** (dashed dot, with the number of uncommitted files), drawn on top of HEAD: drag **B** onto it to include uncommitted work, or click it to see just the uncommitted changes against your branch.
@@ -95,6 +96,7 @@ It has the file tree and filter, side-by-side or unified diffs with syntax colou
 | `↑ ↓` / `j k`, `PgUp PgDn`, `g G` | move |
 | `enter` | open a file, fold a folder, or show the lines hidden in a `⋯` row (`J` / `K`, or its `↓ 20` / `↑ 20` buttons, show 20 more) |
 | `,` / `.` or `Shift+F7` / `F7` | previous / next file |
+| minimap | the diff pane's last column: each cell is an equal share of the file, red left half for removed lines, green right half for added, brighter (or lit) where the pane is. Click or drag it to scroll there |
 | `[ ]` | previous / next change in the file |
 | `← →` | scroll long lines sideways in the diff (`0` resets) |
 | `w` | wrap long lines to the pane's width instead; they re-flow when the window or sidebar is resized |
@@ -146,10 +148,12 @@ src/shared/markdownGrammar.ts  Markdown grammar without indented code blocks (bo
 src/lib/tree.ts          Changed files → compacted directory tree
 src/lib/graph.ts         Commit graph lane layout, A..B range
 src/lib/refs.ts          The comparison a fresh viewer opens on (web and terminal)
-src/components/          RefPicker, PullPicker, CommitGraph, FileTree, DiffSearch, DiffPane, RepoSetup
+src/lib/minimap.ts       Web minimap geometry: changed lines from the patch, stripes, viewport, click → scrollTop
+src/components/          RefPicker, PullPicker, CommitGraph, FileTree, DiffSearch, DiffPane, Minimap, RepoSetup
 src/tui/app.ts           Terminal viewer (--tui): loading, live refresh, keys, mouse
 src/tui/state.ts         Its state and derived rows (tree, diff, pickers, search), pure
 src/tui/view.ts          Draws the state as one ANSI string per row, pure (tested without a terminal)
+src/tui/minimap.ts       The diff pane's minimap column: changed rows binned into cells, click → row, pure
 src/tui/graph.ts         One commit-graph row (src/lib/graph.ts's lanes) as box-drawing cells, pure
 src/tui/term.ts          Raw mode, alternate screen, key decoding, line-diffing painter
 src/tui/ansi.ts          Styled spans fitted to display columns; control characters made inert

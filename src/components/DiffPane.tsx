@@ -11,6 +11,7 @@ import { cn } from "@/lib/utils";
 import { isOneSided, type FileChange, type FileDiffResponse, type SearchHit } from "@/shared/api";
 import { markdown } from "@/shared/markdownGrammar";
 import { STATUS_STYLE } from "./FileTree";
+import { Minimap } from "./Minimap";
 
 // DiffView's default highlighter; swap in the Markdown grammar that leaves indented lines alone.
 highlighter.getHighlighterEngine().register({ markdown });
@@ -126,15 +127,20 @@ export function DiffPane({
         </div>
       </div>
 
-      <div ref={bodyRef} className="min-h-0 flex-1 overflow-auto">
-        {state.status !== "error" && !shown && (
-          <Centered>
-            <Loader2Icon className="size-4 animate-spin" /> Loading diff…
-          </Centered>
-        )}
-        {state.status === "error" && <Centered tone="error">{state.error.message}</Centered>}
-        {shown && (
-          <DiffBody key={`${baseSha}:${headSha}:${file.path}`} file={file} diff={shown} mode={mode} wrap={wrap} theme={theme} />
+      <div className="flex min-h-0 flex-1">
+        <div ref={bodyRef} className="min-w-0 flex-1 overflow-auto">
+          {state.status !== "error" && !shown && (
+            <Centered>
+              <Loader2Icon className="size-4 animate-spin" /> Loading diff…
+            </Centered>
+          )}
+          {state.status === "error" && <Centered tone="error">{state.error.message}</Centered>}
+          {shown && (
+            <DiffBody key={`${baseSha}:${headSha}:${file.path}`} file={file} diff={shown} mode={mode} wrap={wrap} theme={theme} />
+          )}
+        </div>
+        {shown && !shown.binary && (
+          <Minimap scroller={bodyRef} patch={shown.patch} split={mode === "split" && !isOneSided(file)} />
         )}
       </div>
     </div>

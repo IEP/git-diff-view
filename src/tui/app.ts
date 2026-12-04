@@ -14,6 +14,7 @@ import { highlightFile, languageFor, MAX_SYNTAX_CHARS } from "./syntax";
 import { diffFlow, diffRows, filteredTree, graphMarks, type DiffRows, initialState, sideWidth, layoutFor, pickerItems, searchRows, selectedFile, setupLines, treeRows, type FileView, type Mode, type State, type SyntaxSide } from "./state";
 import { openTerminal, parseMouse, type Key, type Terminal } from "./term";
 import { frame, gapAction, headerAction } from "./view";
+import { rowAtCell } from "./minimap";
 
 const REFRESH_MS = 2000;
 const SEARCH_DELAY_MS = 120;
@@ -795,12 +796,14 @@ export class App {
     if (click && s.filtering) this.filterKey("enter");
     if (click && s.search.editing) this.searchKey("enter");
     // Dragging the divider resizes the sidebar; drags and releases elsewhere do nothing.
+    // Dragging along the minimap scrolls the diff with it.
     if (event === "drag") {
       if (s.resizing) s.sideWidth = sideWidth(x, cols);
+      else if (s.mapping) this.mapJump(L, y - 2);
       return;
     }
     if (event === "release") {
-      s.resizing = false;
+      s.resizing = s.mapping = false;
       return;
     }
     if (s.fatal) return;
@@ -906,6 +909,13 @@ export class App {
       return;
     }
 
+    if (click && L.map && x === L.diffLeft + L.diffWidth - 1 && bodyRow >= 1 && diffFlow(s, L)) {
+      s.focus = "diff";
+      s.mapping = true;
+      this.mapJump(L, bodyRow - 1);
+      return;
+    }
+
     if (x >= L.diffLeft && L.diffWidth > 0) {
       const flow = diffFlow(s, L);
       if (!flow) {
@@ -925,6 +935,20 @@ export class App {
       s.diffCursor = at.i;
       if (row.t === "gap") this.expandGap(row.gap, gapAction(row.hidden, x - L.diffLeft));
     }
+  }
+
+  /** Centre the diff on the rows minimap cell `cell` stands for, the cursor on them. */
+  private mapJump(L: ReturnType<typeof layoutFor>, cell: number): void {
+    const s = this.state;
+    const flow = diffFlow(s, L);
+    if (!flow || flow.count === 0) return;
+    const end = flow.last();
+    if (end.i === 0 && end.sub === 0) return;
+    const i = rowAtCell(cell, L.diffBody, flow.count);
+    const top = flow.by({ i, sub: 0 }, -Math.floor(L.diffBody / 2));
+    s.diffScroll = top.i;
+    s.diffSub = top.sub;
+    s.diffCursor = i;
   }
 
   /**

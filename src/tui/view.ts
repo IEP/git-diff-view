@@ -5,8 +5,9 @@
 import { segments, untab, type DiffLine, type Side } from "./diffModel";
 import type { SyntaxKind, SyntaxRun } from "./syntax";
 import { clean, ellipsize, ellipsizeStart, fit, width, type Span, type Style } from "./ansi";
-import { diffFlow, emptyMessage, graphMarks, graphRows, layoutFor, layoutOf, pickerItems, revLabel, searchRows, selectedFile, setupLines, treeRows, type Layout, type State } from "./state";
+import { diffFlow, emptyMessage, type DiffFlow, type ScreenLine, graphMarks, graphRows, layoutFor, layoutOf, pickerItems, revLabel, searchRows, selectedFile, setupLines, treeRows, type Layout, type State } from "./state";
 import { graphCells } from "./graph";
+import { ADD, DEL, mapCells, rowKinds } from "./minimap";
 
 // 256-colour palette, tuned for dark terminals.
 const C = {
@@ -15,6 +16,7 @@ const C = {
   addBg: 22, delBg: 52, addWord: 28, delWord: 88, emptySide: 235,
   hunk: 74, hunkBg: 235, hitBg: 178, hitFg: 16, jumpMark: 178,
   add: 114, del: 174, mod: 179, ren: 74, error: 203,
+  mapBg: 235, mapView: 240, mapDelDim: 131, mapAddDim: 65,
 };
 
 const SYNTAX: Record<SyntaxKind, number> = {
@@ -236,7 +238,10 @@ function searchPane(state: State, L: Layout): Array<string> {
 // ---------------------------------------------------------------- diff
 
 function diffPane(state: State, L: Layout): Array<string> {
-  const w = L.diffWidth;
+  const full = L.diffWidth;
+  // Rows leave the last column to the minimap.
+  const w = full - L.map;
+  const blank = L.map ? fit([], L.map, { bg: C.mapBg }) : "";
   const out: Array<string> = [];
   const f = selectedFile(state);
   const focused = state.focus === "diff";
@@ -244,18 +249,18 @@ function diffPane(state: State, L: Layout): Array<string> {
     const s = STATUS[f.status] ?? STATUS.unknown!;
     const name = f.oldPath ? `${f.oldPath} → ${f.path}` : f.path;
     const stats = f.binary ? " binary " : ` +${f.additions} −${f.deletions} `;
-    out.push(fit([{ text: ` ${s.letter} `, style: { fg: s.fg, bold: true } }, { text: ellipsizeStart(name, Math.max(1, w - width(stats) - 4)), style: { bold: true, fg: focused ? C.accent : undefined } }, { text: stats, style: { fg: C.dim } }], w));
-  } else out.push(fit([], w));
+    out.push(fit([{ text: ` ${s.letter} `, style: { fg: s.fg, bold: true } }, { text: ellipsizeStart(name, Math.max(1, w - width(stats) - 4)), style: { bold: true, fg: focused ? C.accent : undefined } }, { text: stats, style: { fg: C.dim } }], full));
+  } else out.push(fit([], full));
 
   const h = L.diffBody;
   const empty = emptyMessage(state);
   if (empty) {
     const failed = empty === state.compareError || empty === state.fileError;
-    return [...out, ...message(h, w, empty, failed ? C.error : C.dim)];
+    return [...out, ...message(h, w, empty, failed ? C.error : C.dim).map((l) => l + blank)];
   }
   const flow = diffFlow(state, L);
   const file = state.file;
-  if (!flow || !file) return [...out, ...message(h, w, "")];
+  if (!flow || !file) return [...out, ...message(h, w, "").map((l) => l + blank)];
   const built = flow.built;
   const m = flow.m;
   const docs = file.syntax;
@@ -301,7 +306,28 @@ function diffPane(state: State, L: Layout): Array<string> {
     const mk = isCursor ? mark : jumpedLeft || jumpedRight ? { text: "▌", style: { fg: C.jumpMark } } : mark;
     out.push(fit([mk], 1) + half(row.left, "old", m.leftW, nw, built.marks, query, runs, cut(at.wrap.left, at.sub)) + fit([{ text: "│", style: { fg: C.rule } }], 1) + half(row.right, "new", m.rightW, nw, built.marks, query, runs, cut(at.wrap.right, at.sub)));
   }
-  return out;
+  if (!L.map) return out;
+  const column = minimap(flow, lines, h);
+  return out.map((l, r) => (r === 0 ? l : l + (column[r - 1] ?? blank)));
+}
+
+/**
+ * The minimap column beside the diff, one cell per screen row: a removed line in a cell's
+ * share of the file draws its left half, an added line its right half, and the cells for
+ * the rows on screen are lit. A diff that fits the pane gets a blank column.
+ */
+function minimap(flow: DiffFlow, lines: ReadonlyArray<ScreenLine>, h: number): Array<string> {
+  const end = flow.last();
+  const blank = fit([], 1, { bg: C.mapBg });
+  if (end.i === 0 && end.sub === 0) return Array.from({ length: h }, () => blank);
+  return mapCells(rowKinds(flow.built), h, lines[0]?.i ?? 0, lines.at(-1)?.i ?? 0).map(({ kinds, inView }) => {
+    const bg = inView ? C.mapView : C.mapBg;
+    // Both halves coloured: brighter ones mark the cells on screen.
+    if (kinds === (DEL | ADD)) return fit([{ text: "▌", style: inView ? { fg: C.del, bg: C.add } : { fg: C.mapDelDim, bg: C.mapAddDim } }], 1);
+    if (kinds === DEL) return fit([{ text: "▌", style: { fg: C.del, bg } }], 1);
+    if (kinds === ADD) return fit([{ text: "▐", style: { fg: C.add, bg } }], 1);
+    return fit([], 1, { bg });
+  });
 }
 
 /** Which part of a line to draw: panned by `skip` columns, or wrapped line `k` of those starting at `starts`. */
@@ -501,6 +527,7 @@ const HELP: ReadonlyArray<readonly [string, string]> = [
   ["< >  =", "narrower / wider sidebar, automatic width (or drag the │ divider)"],
   ["r", "reload now (live comparisons also refresh every 2 s)"],
   ["q  ctrl+c", "quit"],
+  ["minimap", "the diff's last column: red left half removes lines, green right half adds them, brighter on screen; click or drag it"],
   ["mouse", "click a file, a ⋯ row, a search hit or a picker entry; click the revisions, wrap or the layout in the top bar; the wheel scrolls, shift+wheel or a sideways swipe pans long lines"],
   ["", ""],
   ["", "File list"],
