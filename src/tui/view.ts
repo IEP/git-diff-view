@@ -5,7 +5,7 @@
 import { segments, untab, type DiffLine, type Side } from "./diffModel";
 import type { SyntaxKind, SyntaxRun } from "./syntax";
 import { clean, ellipsize, ellipsizeStart, fit, width, type Span, type Style } from "./ansi";
-import { diffFlow, emptyMessage, graphMarks, graphRows, layoutFor, layoutOf, pickerItems, revLabel, searchRows, selectedFile, treeRows, type Layout, type State } from "./state";
+import { diffFlow, emptyMessage, graphMarks, graphRows, layoutFor, layoutOf, pickerItems, revLabel, searchRows, selectedFile, setupLines, treeRows, type Layout, type State } from "./state";
 import { graphCells } from "./graph";
 
 // 256-colour palette, tuned for dark terminals.
@@ -36,6 +36,7 @@ export function frame(state: State, cols: number, rows: number): Array<string> {
   else if (state.help) body = help(L.body, cols);
   else if (state.picker) body = picker(state, L.body, cols);
   else if (state.graph) body = graphScreen(state, L.body, cols);
+  else if (state.setup) body = setupScreen(state, L.body, cols);
   else body = panes(state, L);
   out.push(...body, footer(state, cols));
   return out;
@@ -106,10 +107,12 @@ function footer(state: State, cols: number): string {
       ? "esc / ? close"
       : state.graph
         ? "↑↓ move · enter diff this commit · b/h set base/head here · r reload · esc close"
+      : state.setup
+        ? "↑↓ scroll · PgUp/PgDn · g/G top/bottom · r reload · esc close"
       : state.search.open
         ? "↑↓ hits · enter open · n/N next/prev · / edit · tab diff · esc close"
         : state.focus === "tree"
-          ? "↑↓ move · ←→ fold · enter open · tab diff · f filter · / search · b/h base/head · c commits · p PRs · s layout · ? help · q quit"
+          ? "↑↓ move · ←→ fold · enter open · tab diff · f filter · / search · b/h base/head · c commits · i hooks · p PRs · s layout · ? help · q quit"
           : `↑↓ scroll · ${state.wrap ? "" : "←→ pan · "}enter expand · [ ] hunk · , . file · tab tree · / search · c commits · s layout · w wrap · ? help · q quit`;
   return fit([{ text: ` ${hints}`, style: { ...bar, fg: C.dim } }], cols, bar);
 }
@@ -434,6 +437,26 @@ function graphScreen(state: State, rows: number, cols: number): Array<string> {
   return out;
 }
 
+// ---------------------------------------------------------------- hooks and config
+
+function setupScreen(state: State, rows: number, cols: number): Array<string> {
+  const st = state.setup!;
+  const note = st.error ?? (st.loading ? "loading…" : "");
+  const out = [fit([{ text: " Hooks and config", style: { bold: true, fg: C.accent } }, { text: "  read-only view into .git", style: { fg: C.dim } }, { text: note ? `   ${note}` : "", style: { fg: st.error ? C.error : C.dim } }], cols)];
+  const lines = st.data ? setupLines(st.data) : [];
+  const keyW = Math.min(40, Math.max(0, ...lines.map((l) => (l.t === "config" ? width(clean(l.key)) : 0))));
+  for (let r = 0; r < rows - 1; r++) {
+    const l = lines[st.scroll + r];
+    if (!l) out.push(fit([], cols));
+    else if (l.t === "title") out.push(fit([{ text: ` ${l.text}`, style: { bold: true, fg: C.accent } }, { text: `  ${l.note}`, style: { fg: C.dim } }], cols));
+    else if (l.t === "hook") out.push(fit([{ text: `   ${l.name}`, style: { bold: true } }, { text: l.link !== null ? ` → ${l.link}` : "", style: { fg: C.ren } }, { text: l.warn ? `  (${l.warn})` : "", style: { fg: C.mod } }], cols));
+    else if (l.t === "code") out.push(fit([{ text: "     │ ", style: { fg: C.rule } }, { text: l.text }], cols));
+    else if (l.t === "config") out.push(fit([{ text: `   ${ellipsize(clean(l.key), keyW).padEnd(keyW)}  `, style: { fg: C.gutter } }, { text: l.value, style: l.hidden ? { fg: C.dim, italic: true } : {} }], cols));
+    else out.push(fit([{ text: `   ${l.text}`, style: { fg: C.dim } }], cols));
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------- overlays
 
 function picker(state: State, rows: number, cols: number): Array<string> {
@@ -469,6 +492,7 @@ const HELP: ReadonlyArray<readonly [string, string]> = [
   ["x", "swap base and head"],
   ["p", "pick a GitHub pull request (needs `gh`)"],
   ["c", "commit graph: enter diffs a commit against its parent, b / h set base / head to it"],
+  ["i", "hooks and config: the hooks git runs and `git config --local` (credentials hidden)"],
   ["/", "search the changed lines of the whole comparison"],
   ["n / N", "next / previous search hit"],
   [", .", "previous / next file (also Shift+F7 / F7)"],

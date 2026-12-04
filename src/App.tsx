@@ -20,6 +20,7 @@ import { DiffSearch } from "@/components/DiffSearch";
 import { FileTree } from "@/components/FileTree";
 import { PullPicker } from "@/components/PullPicker";
 import { RefPicker } from "@/components/RefPicker";
+import { RepoSetupButton } from "@/components/RepoSetup";
 import { Button } from "@/components/ui/button";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { Separator } from "@/components/ui/separator";
@@ -505,6 +506,7 @@ export function App() {
               <TooltipContent>Wrap long lines</TooltipContent>
             </Tooltip>
             <Separator orientation="vertical" className="mx-1 h-5!" />
+            <RepoSetupButton />
             <Button
               variant="ghost"
               size="icon"

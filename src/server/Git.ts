@@ -1,8 +1,8 @@
 import { Context, Effect, Layer, Schema, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { BunServices } from "@effect/platform-bun";
-import { lstat, readlink, realpath } from "node:fs/promises";
-import { basename, dirname, join, sep } from "node:path";
+import { lstat, readlink, realpath, stat } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { INDEX, isPseudoRev, WORKTREE } from "@/shared/api";
 import {
   diffRange,
@@ -17,6 +17,7 @@ import {
   untrackedPatch,
   type NumstatEntry,
 } from "@/shared/gitText";
+import { HOOK_NAMES, parseConfigList, redactConfig, type HookFile, type RepoSetupResponse } from "@/shared/repoSetup";
 import type {
   ChangeStatus,
   CommitEntry,
@@ -69,6 +70,8 @@ const RECENT_COMMITS = 300;
 /** Untracked files listed in a working-tree comparison, at most. */
 const MAX_UNTRACKED = 2000;
 export const MAX_GRAPH_COMMITS = 5000;
+/** Hooks and `info/exclude` larger than this are listed without their text. */
+const MAX_SETUP_FILE_BYTES = 256 * 1024;
 /** Paths named on one `git diff` command line when a search diff is cut down (argv size). */
 const MAX_PATHSPEC = 5000;
 
@@ -77,9 +80,10 @@ const MAX_PATHSPEC = 5000;
  * construction: there is no code path that can run a mutating subcommand.
  * (`ls-remote` is only ever called with `--get-url`, which reads config.)
  *
- * The single exception is `fetchCommits`, which has its own fixed argument
- * list: it adds objects for pull-request commits and never touches any ref,
- * FETCH_HEAD, the index or the working tree.
+ * There are two exceptions, each with its own fixed argument list:
+ * `fetchCommits` adds objects for pull-request commits and never touches any
+ * ref, FETCH_HEAD, the index or the working tree; `setup` runs
+ * `git config --local --list`, never `config` with other arguments (which can write).
  */
 const READ_ONLY_SUBCOMMANDS = new Set([
   "rev-parse",
@@ -146,6 +150,8 @@ export class Git extends Context.Service<
     mergeBase(a: string, b: string): Effect.Effect<string, GitError>;
     /** Download commits by id from `remote` without creating or moving any ref. */
     fetchCommits(remote: string, shas: ReadonlyArray<string>): Effect.Effect<void, GitError>;
+    /** The hooks git would run and the repository's own config (redacted): the only view into `.git`. */
+    readonly setup: Effect.Effect<RepoSetupResponse, GitError>;
   }
 >()("git-diff-view/server/Git") {
   /** Build the service for the repository containing `repoPath`. */
@@ -155,7 +161,7 @@ export class Git extends Context.Service<
       Effect.gen(function* () {
         const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
 
-        /** Spawn git without the allow-list check. Only `runIn` and `fetchCommits` call this. */
+        /** Spawn git without the allow-list check. Only `runIn`, `fetchCommits` and `setup` call this. */
         const spawnGit = Effect.fnUntraced(function* (cwd: string, args: ReadonlyArray<string>) {
           const fullArgs = [...GLOBAL_ARGS, ...args];
           return yield* Effect.scoped(
@@ -606,7 +612,46 @@ export class Git extends Context.Service<
           );
         });
 
-        return Git.of({ info, refs, graph, resolve, compare, fileDiff, patch, remoteUrl, hasCommit, mergeBase, fetchCommits });
+        // -------------------------------------------------------------------
+        // repo setup: hooks and config, the only reads from `.git`
+        // -------------------------------------------------------------------
+
+        /** A path inside the git directory, honouring `core.hooksPath`, linked worktrees and `$GIT_COMMON_DIR`. */
+        const gitPath = (name: string) =>
+          git("rev-parse", "--git-path", name).pipe(
+            Effect.map((out) => {
+              const p = out.replace(/\n$/, "");
+              return isAbsolute(p) ? p : join(root, p);
+            }),
+          );
+
+        const setup = Effect.fn("Git.setup")(function* () {
+          const [hooksDir, excludePath] = yield* Effect.all([gitPath("hooks"), gitPath("info/exclude")], { concurrency: 2 });
+          const [hooks, exclude, configOut] = yield* Effect.all(
+            [
+              // A symlinked hook is followed only to a file the worktree gate would serve anyway.
+              Effect.promise(() =>
+                readHooks(hooksDir, rootReal, (rel) =>
+                  Effect.runPromise(isListed(rel, "--cached", "--others", "--exclude-standard").pipe(Effect.orElseSucceed(() => false))),
+                ),
+              ),
+              // git's own file: a symlink there is not followed.
+              Effect.promise(async () => ((await lstat(excludePath).catch(() => null))?.isFile() ? readSetupFile(excludePath) : null)),
+              // Fixed arguments, outside the allow-list: `config` with any others can write.
+              spawnGit(root, ["config", "--local", "--list", "-z"]).pipe(Effect.orElseSucceed(() => "")),
+            ],
+            { concurrency: 3 },
+          );
+          const rel = relative(rootReal, (yield* Effect.promise(() => realpath(hooksDir).catch(() => hooksDir))));
+          return {
+            hooksDir: rel !== "" && !rel.startsWith("..") && !isAbsolute(rel) ? rel : hooksDir,
+            hooks,
+            config: parseConfigList(configOut).map((e) => redactConfig(e.key, e.value)),
+            exclude: exclude?.content ?? null,
+          } satisfies RepoSetupResponse;
+        });
+
+        return Git.of({ info, refs, graph, resolve, compare, fileDiff, patch, remoteUrl, hasCommit, mergeBase, fetchCommits, setup: setup() });
       }),
     ).pipe(Layer.provide(BunServices.layer));
 }
@@ -641,6 +686,55 @@ export async function readDisk(root: string, path: string): Promise<DiskFile> {
   } catch {
     return missing;
   }
+}
+
+/** A regular file's text, capped; null when missing or not a regular file. */
+async function readSetupFile(abs: string): Promise<{ content: string | null; binary: boolean; tooLarge: boolean; executable: boolean } | null> {
+  try {
+    const st = await stat(abs);
+    if (!st.isFile()) return null;
+    const executable = (st.mode & 0o111) !== 0;
+    if (st.size > MAX_SETUP_FILE_BYTES) return { content: null, binary: false, tooLarge: true, executable };
+    const text = await Bun.file(abs).text();
+    const binary = looksBinary(text);
+    return { content: binary ? null : text, binary, tooLarge: false, executable };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The hooks in `dir`, by the fixed names git runs (so never a `.sample`). A
+ * symlinked hook is read only when it resolves to a file `listed` accepts (one
+ * `git ls-files` lists, as for working-tree reads), so a link planted in a
+ * tracked hooks directory can't reach `.git/config` or an ignored `.env`;
+ * otherwise just its target is reported.
+ */
+async function readHooks(dir: string, rootReal: string, listed: (repoPath: string) => Promise<boolean>): Promise<Array<HookFile>> {
+  const dirReal = await realpath(dir).catch(() => null);
+  if (dirReal === null) return [];
+  const hooks: Array<HookFile> = [];
+  for (const name of HOOK_NAMES) {
+    const abs = join(dirReal, name);
+    const st = await lstat(abs).catch(() => null);
+    if (!st) continue;
+    let symlink: string | null = null;
+    let target = abs;
+    if (st.isSymbolicLink()) {
+      symlink = await readlink(abs);
+      const real = await realpath(abs).catch(() => null);
+      const rel = real === null ? "" : relative(rootReal, real).split(sep).join("/");
+      if (real === null || !isRepoPath(rel) || !(await listed(rel))) {
+        hooks.push({ name, executable: false, symlink, content: null, binary: false, tooLarge: false });
+        continue;
+      }
+      target = real;
+    } else if (!st.isFile()) continue;
+    const file = await readSetupFile(target);
+    if (!file) continue;
+    hooks.push({ name, symlink, ...file });
+  }
+  return hooks;
 }
 
 // The parsers live in @/shared/gitText; re-exported for existing importers.

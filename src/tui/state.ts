@@ -7,6 +7,7 @@ import { buildTree, visibleRows, type DirNode, type VisibleRow } from "@/lib/tre
 import { INDEX, isOneSided, isPseudoRev, PSEUDO_LABEL, WORKTREE, type CompareResponse, type GraphCommit, type FileChange, type FileDiffResponse, type PullResolved, type PullsResponse, type RefsResponse, type RepoInfo, type SearchHit, type SearchResponse } from "@/shared/api";
 import { inlineMarks, splitRows, unifiedRows, untab, type Expansions, type ParsedPatch, type Range, type SplitRow, type UnifiedRow } from "./diffModel";
 import type { SyntaxRun } from "./syntax";
+import type { RepoSetupResponse } from "@/shared/repoSetup";
 import { clean, width, wrapStarts } from "./ansi";
 
 export type Mode = "split" | "unified";
@@ -48,6 +49,14 @@ export interface GraphState {
   loading: boolean;
   error: string | null;
   cursor: number;
+  scroll: number;
+}
+
+export interface SetupState {
+  data: RepoSetupResponse | null;
+  loading: boolean;
+  error: string | null;
+  /** First line shown. */
   scroll: number;
 }
 
@@ -114,6 +123,8 @@ export interface State {
   picker: Picker | null;
   /** The commit graph screen, when open. */
   graph: GraphState | null;
+  /** The hooks and config screen (`i`), when open. */
+  setup: SetupState | null;
   help: boolean;
   /** A one-line notice in the footer, cleared by the next key. */
   message: string | null;
@@ -127,7 +138,7 @@ export function initialState(root: string, opts: { base?: string; head?: string;
     focus: "tree", sideWidth: null, resizing: false, filter: "", filtering: false, collapsed: new Set(), treeCursor: 0, treeScroll: 0, selected: null,
     file: null, fileError: null, fileLoading: false, expanded: new Map(), mode: opts.mode ?? "split", diffCursor: 0, diffScroll: 0, diffSub: 0, hscroll: 0, wrap: opts.wrap ?? false,
     search: { open: false, editing: false, query: "", result: null, cursor: 0, scroll: 0, busy: false, error: null, jump: null },
-    picker: null, graph: null, help: false, message: null,
+    picker: null, graph: null, setup: null, help: false, message: null,
   };
 }
 
@@ -516,4 +527,41 @@ export function searchRows(result: SearchResponse | null): Array<SearchRow> {
     rows.push({ t: "hit", i });
   }
   return rows;
+}
+
+// ---------------------------------------------------------------- hooks and config
+
+export type SetupLine =
+  | { readonly t: "title"; readonly text: string; readonly note: string }
+  | { readonly t: "hook"; readonly name: string; readonly link: string | null; readonly warn: string | null }
+  | { readonly t: "code"; readonly text: string }
+  | { readonly t: "config"; readonly key: string; readonly value: string; readonly hidden: boolean }
+  | { readonly t: "note"; readonly text: string };
+
+const setupCache = new WeakMap<RepoSetupResponse, Array<SetupLine>>();
+
+/** The hooks and config screen as lines: every hook's text in full, then the config and excludes. */
+export function setupLines(data: RepoSetupResponse): Array<SetupLine> {
+  const cached = setupCache.get(data);
+  if (cached) return cached;
+  const out: Array<SetupLine> = [{ t: "title", text: "Hooks", note: data.hooksDir }];
+  if (data.hooks.length === 0) out.push({ t: "note", text: "No hooks installed (sample hooks don't run)." });
+  for (const h of data.hooks) {
+    const outsideLink = h.symlink !== null && h.content === null && !h.binary && !h.tooLarge;
+    const warn = outsideLink ? "links outside the repository: not shown" : !h.executable ? "not executable: git skips it" : null;
+    out.push({ t: "hook", name: h.name, link: h.symlink, warn });
+    if (h.binary) out.push({ t: "note", text: "binary" });
+    else if (h.tooLarge) out.push({ t: "note", text: "too large to show" });
+    else if (h.content !== null) for (const line of h.content.replace(/\n$/, "").split("\n")) out.push({ t: "code", text: untab(line) });
+    out.push({ t: "note", text: "" });
+  }
+  out.push({ t: "title", text: "Config", note: "git config --local, values that could hold a credential hidden" });
+  if (data.config.length === 0) out.push({ t: "note", text: "Nothing set." });
+  for (const e of data.config) out.push({ t: "config", key: e.key, value: e.hidden ? "hidden" : (e.value ?? "true"), hidden: e.hidden });
+  if (data.exclude !== null) {
+    out.push({ t: "note", text: "" }, { t: "title", text: "Excludes", note: "info/exclude" });
+    for (const line of data.exclude.replace(/\n$/, "").split("\n")) out.push({ t: "code", text: untab(line) });
+  }
+  setupCache.set(data, out);
+  return out;
 }

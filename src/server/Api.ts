@@ -75,6 +75,14 @@ const Routes = Layer.mergeAll(
   ),
   HttpRouter.add(
     "GET",
+    "/api/setup",
+    handle(Effect.gen(function* () {
+      const git = yield* Git;
+      return yield* git.setup;
+    })),
+  ),
+  HttpRouter.add(
+    "GET",
     "/api/graph",
     handle(
       Effect.gen(function* () {

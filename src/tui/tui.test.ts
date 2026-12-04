@@ -7,6 +7,7 @@ import { App } from "./app";
 import type { CompareResponse, FileChange } from "@/shared/api";
 import { initialState, layoutFor, layoutOf } from "./state";
 import { decodeKeys } from "./term";
+import { frame } from "./view";
 
 const plain = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
 
@@ -425,5 +426,35 @@ describe("terminal viewer: wrapping and panning", () => {
     app.key("mouse wheelright 60 10");
     app.frame(100, 30);
     expect(app.state.hscroll).toBe(0);
+  });
+});
+
+describe("hooks and config screen", () => {
+  test("shows hooks, hidden config values and escapes control characters", () => {
+    const state = initialState("/r");
+    state.setup = {
+      loading: false, error: null, scroll: 0,
+      data: {
+        hooksDir: ".githooks",
+        hooks: [
+          { name: "pre-commit", executable: true, symlink: null, content: "#!/bin/sh\n\tbun test \x1b[31m\n", binary: false, tooLarge: false },
+          { name: "commit-msg", executable: false, symlink: null, content: "exit 0\n", binary: false, tooLarge: false },
+        ],
+        config: [
+          { key: "core.hookspath", value: ".githooks", hidden: false },
+          { key: "gitlab.token", value: null, hidden: true },
+        ],
+        exclude: null,
+      },
+    };
+    const lines = frame(state, 90, 20);
+    const text = lines.map(plain).join("\n");
+    expect(text).toContain("Hooks  .githooks");
+    expect(text).toContain("│     bun test");
+    expect(text).toContain("commit-msg  (not executable: git skips it)");
+    expect(text).toMatch(/core\.hookspath\s+\.githooks/);
+    expect(text).toMatch(/gitlab\.token\s+hidden/);
+    // The hook's escape sequence never reaches the terminal raw.
+    expect(lines.join("")).not.toContain("\x1b[31m");
   });
 });

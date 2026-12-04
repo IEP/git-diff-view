@@ -10,6 +10,7 @@ import type {
   RepoInfo,
   SearchResponse,
 } from "@/shared/api";
+import type { RepoSetupResponse } from "@/shared/repoSetup";
 
 export class ApiError extends Error {
   constructor(
@@ -35,6 +36,7 @@ async function get<T>(path: string, params: Record<string, string | null | undef
 export const api = {
   repo: (signal: AbortSignal) => get<RepoInfo>("/api/repo", {}, signal),
   refs: (signal: AbortSignal) => get<RefsResponse>("/api/refs", {}, signal),
+  setup: (signal: AbortSignal) => get<RepoSetupResponse>("/api/setup", {}, signal),
   graph: (limit: number, signal: AbortSignal) => get<GraphResponse>("/api/graph", { limit: String(limit) }, signal),
   compare: (base: string, head: string, signal: AbortSignal) =>
     get<CompareResponse>("/api/compare", { base, head }, signal),

@@ -11,7 +11,7 @@ import { MAX_GRAPH_COMMITS } from "@/server/Git";
 import { expand, findLine, findPair, parseFilePatch, splitLines, untab, type Gap } from "./diffModel";
 import { openRepo, type Repo } from "./git";
 import { highlightFile, languageFor, MAX_SYNTAX_CHARS } from "./syntax";
-import { diffFlow, diffRows, filteredTree, graphMarks, type DiffRows, initialState, sideWidth, layoutFor, pickerItems, searchRows, selectedFile, treeRows, type FileView, type Mode, type State, type SyntaxSide } from "./state";
+import { diffFlow, diffRows, filteredTree, graphMarks, type DiffRows, initialState, sideWidth, layoutFor, pickerItems, searchRows, selectedFile, setupLines, treeRows, type FileView, type Mode, type State, type SyntaxSide } from "./state";
 import { openTerminal, parseMouse, type Key, type Terminal } from "./term";
 import { frame, gapAction, headerAction } from "./view";
 
@@ -433,6 +433,62 @@ export class App {
     }
   }
 
+  // ---------------------------------------------------------------- hooks and config
+
+  openSetup(): void {
+    this.state.setup = { data: null, loading: false, error: null, scroll: 0 };
+    void this.loadSetup();
+  }
+
+  async loadSetup(): Promise<void> {
+    const s = this.state;
+    const st = s.setup;
+    if (!st || !this.repo) return;
+    st.loading = true;
+    this.render();
+    try {
+      const data = await this.repo.setup();
+      if (s.setup !== st) return;
+      st.data = data;
+      st.error = null;
+    } catch (e) {
+      if (s.setup === st) st.error = errorText(e);
+    } finally {
+      if (s.setup === st) st.loading = false;
+      this.render();
+    }
+  }
+
+  /** Lines the setup screen can scroll past: the last page stays full. */
+  private setupMax(): number {
+    const st = this.state.setup;
+    const n = st?.data ? setupLines(st.data).length : 0;
+    return Math.max(0, n - (this.page() + 1));
+  }
+
+  private setupKey(k: Key): void {
+    const s = this.state;
+    const st = s.setup!;
+    const d = this.moveBy(k, this.page());
+    if (d !== null) {
+      st.scroll = Math.max(0, Math.min(this.setupMax(), st.scroll + (Number.isFinite(d) ? d : d < 0 ? -st.scroll : this.setupMax())));
+      return;
+    }
+    switch (k) {
+      case "escape":
+      case "i":
+      case "q":
+        s.setup = null;
+        return;
+      case "?":
+        s.help = true;
+        return;
+      case "r":
+        void this.loadSetup();
+        return;
+    }
+  }
+
   // ---------------------------------------------------------------- choosing
 
   /** A new comparison: gaps and search hits belonged to the old one. */
@@ -629,6 +685,7 @@ export class App {
     }
     if (s.picker) return this.pickerKey(k);
     if (s.graph) return this.graphKey(k);
+    if (s.setup) return this.setupKey(k);
     if (s.filtering) return this.filterKey(k);
     if (s.search.editing) return this.searchKey(k);
 
@@ -648,6 +705,8 @@ export class App {
         return;
       case "c":
         return this.openGraph();
+      case "i":
+        return this.openSetup();
       case "p":
         s.picker = { which: "pr", query: "", cursor: 0, scroll: 0 };
         if (s.pulls === null || s.pullsError) void this.loadPulls();
@@ -745,7 +804,7 @@ export class App {
       return;
     }
     if (s.fatal) return;
-    if (click && !s.help && !s.picker && !s.graph && y > 0 && L.side > 0 && L.diffWidth > 0 && x === L.side) {
+    if (click && !s.help && !s.picker && !s.graph && !s.setup && y > 0 && L.side > 0 && L.diffWidth > 0 && x === L.side) {
       s.resizing = true;
       return;
     }
@@ -787,6 +846,10 @@ export class App {
           this.graphMore();
         }
       }
+      return;
+    }
+    if (s.setup) {
+      if (wheel) s.setup.scroll = Math.max(0, Math.min(this.setupMax(), s.setup.scroll + wheel));
       return;
     }
     if (y === 0) {

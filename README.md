@@ -55,6 +55,7 @@ Then open the printed URL. It opens on `main` (or `master`, …) → **Working t
 | Next / previous file | F7 / Shift+F7, or the arrows in the diff header |
 | Filter | Box above the tree (Esc to clear, ↓ to jump into the tree) |
 | Search changes | **⌘⇧F** / **Ctrl+Shift+F** or the 🔍 button: find text in the added and removed lines of the whole comparison. ↑ ↓ / Enter or click jump to the line, matches are highlighted in the diff, Esc clears then closes. See *Search* below |
+| Hooks and config | The hook button in the header: the hooks git would run (from `core.hooksPath` or `.git/hooks`, samples skipped, non-executable ones marked), `git config --local` with possible credentials hidden, and `info/exclude` |
 | Layout | Side-by-side or unified (diffs that only add or only remove lines always show unified), line wrap, light/dark theme |
 
 The top row of the graph is the **working tree** (dashed dot, with the number of uncommitted files), drawn on top of HEAD: drag **B** onto it to include uncommitted work, or click it to see just the uncommitted changes against your branch.
@@ -100,6 +101,7 @@ It has the file tree and filter, side-by-side or unified diffs with syntax colou
 | `b` / `h`, `x` | pick the base / head revision, swap them |
 | `p` | pick a pull request |
 | `c` | commit graph: `enter` diffs a commit against its parent, `b` / `h` make it the base / head; `A`, `B` and `┃` mark the current range |
+| `i` | hooks and config (the same view as the web's hook button) |
 | `/`, `n N` | search the changed lines, next / previous hit |
 | `f` | filter files by path |
 | `s`, `r`, `q` | side by side ↔ unified, reload, quit |
@@ -125,6 +127,7 @@ PR commits that aren't in your clone yet, such as those from forks, are fetched 
 - Arguments go to git as an array, never through a shell. User refs are rejected if they start with `-`, then resolved with `rev-parse --verify --end-of-options`.
 - Runs with `GIT_OPTIONAL_LOCKS=0`, `--no-ext-diff` and `--no-textconv`, so it never writes the index and never runs diff tools. (Working-tree comparisons do run any clean filters the repository configures, such as git-lfs, exactly as `git diff` would.)
 - Working-tree files are read from disk only when `git ls-files` lists that exact path (tracked, or untracked and not ignored), so `.git/*` and ignored files such as `.env` are never served. Paths with `..`, `.`, empty or absolute parts are rejected; a symlink yields its target text and is never followed; nothing is read through a symlinked directory.
+- **The only view into `.git`** is *Hooks and config* (`/api/setup`, no parameters). It reads only the fixed hook names git runs (from `git rev-parse --git-path hooks`, so `core.hooksPath` and linked worktrees work), regular files up to 256 KiB. A symlinked hook is followed only to a file `git ls-files` lists (the same gate as working-tree reads), so a link can't reach `.git/config` or an ignored `.env`. It also reads `info/exclude` (not through a symlink) and runs `git config --local --list -z` with fixed arguments (`config` itself is not on the allow-list, since it can write). Config values are shown only for core git sections (`core`, `remote`, `branch`, `user`, `url`, …; any other section shows keys only). Even there, names that look secret (`*token*`, `*pass*`, `*key`, …), proxies and commands git runs (`core.sshCommand`, `diff.*.textconv`, `merge.*.driver`, …) are hidden, except `hook.*.command`. `user:token@` in any URL, key or value is masked. Hook scripts are shown in full, so don't keep secrets in them if you serve with `--lan`.
 - The API exposes only GET routes.
 
 ## Layout
@@ -138,11 +141,12 @@ src/server/GitHub.ts     GitHub service: remote detection, PR list / resolve via
 src/server/Api.ts        HttpRouter routes, schema-validated query params
 src/shared/api.ts        Wire types shared by server and client
 src/shared/gitText.ts    Pure git-output parsers (name-status, numstat, log, -U0 patch, remotes)
+src/shared/repoSetup.ts  Hooks and config: hook names, `git config -z` parser, default-deny redaction
 src/shared/markdownGrammar.ts  Markdown grammar without indented code blocks (both viewers)
 src/lib/tree.ts          Changed files → compacted directory tree
 src/lib/graph.ts         Commit graph lane layout, A..B range
 src/lib/refs.ts          The comparison a fresh viewer opens on (web and terminal)
-src/components/          RefPicker, PullPicker, CommitGraph, FileTree, DiffSearch, DiffPane
+src/components/          RefPicker, PullPicker, CommitGraph, FileTree, DiffSearch, DiffPane, RepoSetup
 src/tui/app.ts           Terminal viewer (--tui): loading, live refresh, keys, mouse
 src/tui/state.ts         Its state and derived rows (tree, diff, pickers, search), pure
 src/tui/view.ts          Draws the state as one ANSI string per row, pure (tested without a terminal)
