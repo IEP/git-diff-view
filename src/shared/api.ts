@@ -29,7 +29,12 @@ export interface RefEntry {
   readonly name: string;
   readonly sha: string;
   readonly subject: string;
+  /** Absolute path of the other linked worktree this branch is checked out in, if any. */
+  readonly worktree?: string;
 }
+
+/** A worktree's folder name, as the pickers show it. */
+export const worktreeLabel = (path: string): string => path.replace(/\/+$/, "").split("/").pop() || path;
 
 export interface CommitEntry {
   readonly sha: string;
@@ -135,6 +140,8 @@ export interface GraphRef {
   readonly kind: GraphRefKind;
   /** Short name: "main", "origin/main", "v1.0", or "HEAD" for a detached HEAD. */
   readonly name: string;
+  /** For a branch: absolute path of the other linked worktree it is checked out in, if any. */
+  readonly worktree?: string;
 }
 
 export interface GraphCommit {

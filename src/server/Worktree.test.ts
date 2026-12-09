@@ -164,3 +164,42 @@ describe("uncommitted edge cases (real repository)", () => {
     expect([d.oldContent, d.newContent, d.tooLarge]).toEqual([null, null, false]);
   });
 });
+
+describe("linked worktrees (real repository)", () => {
+  let dir: string;
+  const sh = (cwd: string, ...args: string[]) => {
+    const r = Bun.spawnSync(["git", ...args], { cwd, env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } });
+    if (r.exitCode !== 0) throw new Error(r.stderr.toString());
+    return r.stdout.toString().trim();
+  };
+  const refsIn = (repo: string) =>
+    Effect.runPromise(Effect.flatMap(Effect.service(Git), (g) => g.refs).pipe(Effect.provide(Git.layer(repo))));
+
+  beforeAll(async () => {
+    dir = await mkdtemp(join(tmpdir(), "gdv-linked-"));
+    await mkdir(join(dir, "main"));
+    sh(join(dir, "main"), "init", "-q", "-b", "main");
+    await writeFile(join(dir, "main", "a.txt"), "a\n");
+    sh(join(dir, "main"), "add", ".");
+    sh(join(dir, "main"), "commit", "-q", "-m", "init");
+    sh(join(dir, "main"), "branch", "idle");
+    sh(join(dir, "main"), "worktree", "add", "-q", "-b", "feature/x", join(dir, "agent-tree"));
+  });
+  afterAll(() => rm(dir, { recursive: true, force: true }));
+
+  const worktreeOf = (refs: { branches: ReadonlyArray<{ name: string; worktree?: string }> }) =>
+    Object.fromEntries(refs.branches.map((b) => [b.name, b.worktree ? b.worktree.split("/").pop() : null]));
+
+  test("branches checked out elsewhere carry that worktree's path; this one's and idle ones don't", async () => {
+    expect(worktreeOf(await refsIn(join(dir, "main")))).toEqual({ main: null, idle: null, "feature/x": "agent-tree" });
+    expect(worktreeOf(await refsIn(join(dir, "agent-tree")))).toEqual({ main: "main", idle: null, "feature/x": null });
+  });
+
+  test("the graph tags the same branch chips", async () => {
+    const graph = await Effect.runPromise(
+      Effect.flatMap(Effect.service(Git), (g) => g.graph(10)).pipe(Effect.provide(Git.layer(join(dir, "main")))),
+    );
+    const chips = graph.commits.flatMap((c) => c.refs).map((r) => `${r.kind} ${r.name}${r.worktree ? ` @ ${r.worktree.split("/").pop()}` : ""}`);
+    expect(chips.sort()).toEqual(["branch feature/x @ agent-tree", "branch idle", "branch main", "head HEAD"]);
+  });
+});

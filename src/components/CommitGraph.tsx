@@ -3,6 +3,7 @@ import {
   CloudIcon,
   CopyIcon,
   FilePenLineIcon,
+  FolderGit2Icon,
   EyeIcon,
   GitBranchIcon,
   GitCompareArrowsIcon,
@@ -26,7 +27,7 @@ import {
 import type { AsyncState } from "@/lib/api";
 import { commitsInRange, layoutGraph, type GraphRow, type GraphSegment } from "@/lib/graph";
 import { cn } from "@/lib/utils";
-import { isPseudoRev, PSEUDO_LABEL, WORKTREE, type GraphCommit, type GraphRef, type GraphResponse } from "@/shared/api";
+import { isPseudoRev, PSEUDO_LABEL, WORKTREE, worktreeLabel, type GraphCommit, type GraphRef, type GraphResponse } from "@/shared/api";
 
 const ROW_H = 26;
 const LANE_W = 14;
@@ -623,8 +624,25 @@ const REF_STYLE: Record<GraphRef["kind"], { icon: typeof GitBranchIcon | null; c
   tag: { icon: TagIcon, className: "border-amber-600/40 text-amber-700 dark:text-amber-400" },
 };
 
+const WORKTREE_CHIP = "border-pink-600/60 bg-pink-500/10 text-pink-700 dark:border-pink-400/60 dark:text-pink-300";
+
 function RefChip({ r }: { r: GraphRef }) {
   const { icon: Icon, className } = REF_STYLE[r.kind];
+  if (r.worktree) {
+    // Filled and pink (no other ref uses either): the folder leads, as the pickers list it.
+    return (
+      <span
+        className={cn("inline-flex max-w-72 shrink-0 items-center overflow-hidden rounded border text-[10px] leading-4", WORKTREE_CHIP)}
+        title={`${r.name}, checked out in ${r.worktree}`}
+      >
+        <span className="inline-flex shrink-0 items-center gap-1 bg-pink-600 px-1 font-semibold text-white dark:bg-pink-500">
+          <FolderGit2Icon className="size-3 shrink-0" />
+          {worktreeLabel(r.worktree)}
+        </span>
+        <span className="truncate px-1">{r.name}</span>
+      </span>
+    );
+  }
   return (
     <span
       className={cn("inline-flex max-w-48 shrink-0 items-center gap-1 rounded border px-1 text-[10px] leading-4", className)}

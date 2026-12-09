@@ -247,7 +247,7 @@ export class Git extends Context.Service<
               git(
                 "for-each-ref",
                 "--sort=-committerdate",
-                "--format=%(refname)%00%(objectname)%00%(*objectname)%00%(subject)",
+                "--format=%(refname)%00%(objectname)%00%(*objectname)%00%(worktreepath)%00%(subject)",
                 "refs/heads",
                 "refs/remotes",
                 "refs/tags",
@@ -265,9 +265,11 @@ export class Git extends Context.Service<
           const tags: Array<RefEntry> = [];
           for (const line of refLines.split("\n")) {
             if (!line) continue;
-            const [refname = "", sha = "", peeled = "", subject = ""] = line.split("\0");
+            const [refname = "", sha = "", peeled = "", worktree = "", subject = ""] = line.split("\0");
             if (refname.startsWith("refs/heads/")) {
-              branches.push({ name: refname.slice("refs/heads/".length), sha, subject });
+              const name = refname.slice("refs/heads/".length);
+              // Checked out in another linked worktree: the pickers list it by that folder.
+              branches.push(worktree && worktree !== root ? { name, sha, subject, worktree } : { name, sha, subject });
             } else if (refname.startsWith("refs/remotes/")) {
               if (refname.endsWith("/HEAD")) continue; // origin/HEAD symref is noise
               remoteBranches.push({ name: refname.slice("refs/remotes/".length), sha, subject });
@@ -287,6 +289,19 @@ export class Git extends Context.Service<
           return { branches, remoteBranches, tags, commits } satisfies RefsResponse;
         });
 
+        /** Branch name → path of the other linked worktree it is checked out in (never this one). */
+        const otherWorktrees = git("for-each-ref", "--format=%(refname:short)%00%(worktreepath)", "refs/heads").pipe(
+          Effect.map((out) => {
+            const map = new Map<string, string>();
+            for (const line of out.split("\n")) {
+              const [name = "", path = ""] = line.split("\0");
+              if (name && path && path !== root) map.set(name, path);
+            }
+            return map;
+          }),
+          Effect.orElseSucceed(() => new Map<string, string>()),
+        );
+
         const graph = Effect.fn("Git.graph")(function* (limit: number) {
           const n = Math.min(Math.max(Math.trunc(limit), 1), MAX_GRAPH_COMMITS);
           const out = yield* git(
@@ -302,7 +317,18 @@ export class Git extends Context.Service<
             "--format=%H%x00%P%x00%D%x00%s%x00%an%x00%aI%x1e",
             "--",
           ).pipe(Effect.orElseSucceed(() => "")); // empty repository: no HEAD yet
-          const commits = parseGraphLog(out);
+          const worktrees = yield* otherWorktrees;
+          const commits = parseGraphLog(out).map((c) =>
+            c.refs.some((r) => r.kind === "branch" && worktrees.has(r.name))
+              ? {
+                  ...c,
+                  refs: c.refs.map((r) => {
+                    const worktree = r.kind === "branch" ? worktrees.get(r.name) : undefined;
+                    return worktree ? { ...r, worktree } : r;
+                  }),
+                }
+              : c,
+          );
           const truncated = commits.length > n;
           return { commits: truncated ? commits.slice(0, n) : commits, truncated } satisfies GraphResponse;
         });

@@ -4,6 +4,7 @@ import {
   ChevronsUpDownIcon,
   CloudIcon,
   FilePenLineIcon,
+  FolderGit2Icon,
   GitBranchIcon,
   GitCommitHorizontalIcon,
   ListChecksIcon,
@@ -21,7 +22,7 @@ import {
 } from "@/components/ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
-import { INDEX, isPseudoRev, PSEUDO_LABEL, WORKTREE, type RefsResponse } from "@/shared/api";
+import { INDEX, isPseudoRev, PSEUDO_LABEL, WORKTREE, worktreeLabel, type RefsResponse } from "@/shared/api";
 
 interface RefPickerProps {
   readonly label: string;
@@ -43,7 +44,8 @@ function iconFor(value: string, refs: RefsResponse | null) {
   if (value === WORKTREE) return FilePenLineIcon;
   if (value === INDEX) return ListChecksIcon;
   if (!refs) return GitBranchIcon;
-  if (refs.branches.some((b) => b.name === value)) return GitBranchIcon;
+  const branch = refs.branches.find((b) => b.name === value);
+  if (branch) return branch.worktree ? FolderGit2Icon : GitBranchIcon;
   if (refs.remoteBranches.some((b) => b.name === value)) return CloudIcon;
   if (refs.tags.some((t) => t.name === value)) return TagIcon;
   return GitCommitHorizontalIcon;
@@ -84,6 +86,8 @@ export function RefPicker({ label, value, refs, resolvedSha, onChange }: RefPick
       refs.remoteBranches.some((b) => b.name === typed) ||
       refs.tags.some((t) => t.name === typed));
 
+  const worktrees = (refs?.branches ?? []).flatMap((b) => (b.worktree ? [{ ...b, worktree: b.worktree }] : []));
+
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
@@ -96,7 +100,7 @@ export function RefPicker({ label, value, refs, resolvedSha, onChange }: RefPick
         >
           <span className="flex min-w-0 items-center gap-2">
             <span className="text-muted-foreground text-[10px] uppercase tracking-wide">{label}</span>
-            <Icon className="size-3.5 shrink-0 opacity-70" />
+            <Icon className={cn("size-3.5 shrink-0", Icon === FolderGit2Icon ? "text-pink-600 dark:text-pink-400" : "opacity-70")} />
             <span className="truncate font-medium">{isPseudoRev(value) ? PSEUDO_LABEL[value] : value || "Select…"}</span>
           </span>
           <span className="flex shrink-0 items-center gap-1.5">
@@ -132,6 +136,23 @@ export function RefPicker({ label, value, refs, resolvedSha, onChange }: RefPick
                 </CommandItem>
               ))}
             </CommandGroup>
+            {worktrees.length > 0 && (
+              <CommandGroup heading="Other worktrees">
+                {worktrees.map((b) => (
+                  <CommandItem
+                    key={b.worktree}
+                    value={`worktree ${b.worktree} ${b.name}`}
+                    onSelect={() => pick(b.name)}
+                    title={b.worktree}
+                  >
+                    <FolderGit2Icon className="text-pink-600 dark:text-pink-400" />
+                    <span className="truncate font-medium text-pink-700 dark:text-pink-300">{worktreeLabel(b.worktree)}</span>
+                    <span className="text-muted-foreground ml-auto truncate pl-2 text-xs">{b.name}</span>
+                    <CheckIcon className={cn("shrink-0", value === b.name ? "opacity-100" : "opacity-0")} />
+                  </CommandItem>
+                ))}
+              </CommandGroup>
+            )}
             {refs && refs.branches.length > 0 && (
               <CommandGroup heading="Local branches">
                 {refs.branches.map((b) => (

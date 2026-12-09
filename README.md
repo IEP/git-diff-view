@@ -48,6 +48,7 @@ Then open the printed URL. It opens on `main` (or `master`, …) → **Working t
 | Action | How |
 |---|---|
 | Pick revisions | Base / Head pickers: search branches, remotes, tags and commits, or type any revision |
+| Other worktrees | Branches checked out in another `git worktree` are listed under *Other worktrees* by folder name (from `for-each-ref`'s `%(worktreepath)`), so you can find an agent's or a side checkout's branch without knowing its name. Search by folder or branch. In the commit graph their branch chips show a folder icon and the worktree's folder (`[folder]` in the terminal). This compares that branch's commits; files not yet committed in the other worktree aren't shown |
 | Uncommitted changes | Pick **Working tree** (files on disk, including untracked) or **Staged (index)** under *Local changes* in either picker. `HEAD → Working tree` is everything not yet committed, `HEAD → Staged` is the next commit, `Staged → Working tree` is what `git add` hasn't picked up. See *Live updates* below |
 | Pick from the graph | Commit graph panel above the diff: **click** a commit to view it alone (pinned to that commit), **drag** the **A** / **B** handles in the left gutter to move either end (the list auto-scrolls near its edges, Esc cancels), or **Shift-click** to select a range. Commits whose changes are in the diff are tinted. Right-click or the A / B / Enter keys work too |
 | Show / hide the graph | **Graph** button in the header, or the hide button at the right of the graph's bar |

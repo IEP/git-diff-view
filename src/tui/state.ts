@@ -4,7 +4,7 @@
  */
 import { commitsInRange, layoutGraph, type GraphRow } from "@/lib/graph";
 import { buildTree, visibleRows, type DirNode, type VisibleRow } from "@/lib/tree";
-import { INDEX, isOneSided, isPseudoRev, PSEUDO_LABEL, WORKTREE, type CompareResponse, type GraphCommit, type FileChange, type FileDiffResponse, type PullResolved, type PullsResponse, type RefsResponse, type RepoInfo, type SearchHit, type SearchResponse } from "@/shared/api";
+import { INDEX, isOneSided, isPseudoRev, PSEUDO_LABEL, WORKTREE, worktreeLabel, type CompareResponse, type GraphCommit, type FileChange, type FileDiffResponse, type PullResolved, type PullsResponse, type RefsResponse, type RepoInfo, type SearchHit, type SearchResponse } from "@/shared/api";
 import { inlineMarks, splitRows, unifiedRows, untab, type Expansions, type ParsedPatch, type Range, type SplitRow, type UnifiedRow } from "./diffModel";
 import type { SyntaxRun } from "./syntax";
 import type { RepoSetupResponse } from "@/shared/repoSetup";
@@ -477,6 +477,7 @@ export function pickerItems(state: State, picker: Picker): Array<PickerItem> {
   const exact = refs && [...refs.branches, ...refs.remoteBranches, ...refs.tags].some((r) => r.name === picker.query.trim());
   if (q && !exact) items.push({ label: `Use “${picker.query.trim()}”`, detail: "any revision: HEAD~3, a sha, a tag…", value: picker.query.trim(), group: "" });
   for (const rev of [WORKTREE, INDEX] as const) if (match(PSEUDO_LABEL[rev])) items.push({ label: PSEUDO_LABEL[rev], detail: rev === WORKTREE ? "files on disk, untracked included" : "what the next commit holds", value: rev, group: "Local changes" });
+  for (const b of refs?.branches ?? []) if (b.worktree && match(b.worktree, b.name)) items.push({ label: worktreeLabel(b.worktree), detail: b.name, value: b.name, group: "Other worktrees" });
   for (const b of refs?.branches ?? []) if (match(b.name, b.subject)) items.push({ label: b.name, detail: b.subject, value: b.name, group: "Branches" });
   for (const b of refs?.remoteBranches ?? []) if (match(b.name, b.subject)) items.push({ label: b.name, detail: b.subject, value: b.name, group: "Remote branches" });
   for (const t of refs?.tags ?? []) if (match(t.name, t.subject)) items.push({ label: t.name, detail: t.subject, value: t.name, group: "Tags" });

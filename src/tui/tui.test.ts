@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { clean, fit, wrapStarts } from "./ansi";
 import { App } from "./app";
 import type { CompareResponse, FileChange } from "@/shared/api";
-import { initialState, layoutFor, layoutOf } from "./state";
+import { initialState, layoutFor, layoutOf, pickerItems } from "./state";
 import { decodeKeys } from "./term";
 import { frame } from "./view";
 
@@ -482,5 +482,28 @@ describe("hooks and config screen", () => {
     expect(text).toMatch(/gitlab\.token\s+hidden/);
     // The hook's escape sequence never reaches the terminal raw.
     expect(lines.join("")).not.toContain("\x1b[31m");
+  });
+});
+
+describe("ref picker", () => {
+  test("lists other worktrees by folder, found by folder or branch name", () => {
+    const state = initialState("/r");
+    state.refs = {
+      branches: [
+        { name: "main", sha: "a", subject: "init" },
+        { name: "feature/x", sha: "b", subject: "wip", worktree: "/src/agent-tree" },
+      ],
+      remoteBranches: [],
+      tags: [],
+      commits: [],
+    };
+    const worktrees = (query: string) =>
+      pickerItems(state, { which: "head", query, cursor: 0, scroll: 0 })
+        .filter((i) => i.group === "Other worktrees")
+        .map((i) => `${i.label} → ${i.value}`);
+    expect(worktrees("")).toEqual(["agent-tree → feature/x"]);
+    expect(worktrees("agent")).toEqual(["agent-tree → feature/x"]);
+    expect(worktrees("feature")).toEqual(["agent-tree → feature/x"]);
+    expect(worktrees("main")).toEqual([]);
   });
 });

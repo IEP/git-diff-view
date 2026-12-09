@@ -7,6 +7,7 @@ import type { SyntaxKind, SyntaxRun } from "./syntax";
 import { clean, ellipsize, ellipsizeStart, fit, width, type Span, type Style } from "./ansi";
 import { diffFlow, emptyMessage, type DiffFlow, type ScreenLine, graphMarks, graphRows, layoutFor, layoutOf, pickerItems, revLabel, searchRows, selectedFile, setupLines, treeRows, type Layout, type State } from "./state";
 import { graphCells } from "./graph";
+import { worktreeLabel } from "@/shared/api";
 import { ADD, DEL, mapCells, rowKinds } from "./minimap";
 
 // 256-colour palette, tuned for dark terminals.
@@ -15,7 +16,7 @@ const C = {
   cursor: 238, cursorMark: 75,
   addBg: 22, delBg: 52, addWord: 28, delWord: 88, emptySide: 235,
   hunk: 74, hunkBg: 235, hitBg: 178, hitFg: 16, jumpMark: 178,
-  add: 114, del: 174, mod: 179, ren: 74, error: 203,
+  add: 114, del: 174, mod: 179, ren: 74, error: 203, worktree: 205,
   mapBg: 235, mapView: 240, mapDelDim: 131, mapAddDim: 65,
 };
 
@@ -452,7 +453,16 @@ function graphScreen(state: State, rows: number, cols: number): Array<string> {
     if (cells.length > gw) cells = [...cells.slice(0, gw - 1), { text: "…", color: null }];
     for (const cell of cells) spans.push({ text: cell.text, style: { ...base, fg: cell.color === null ? C.dim : LANES[cell.color % LANES.length], bold: cell.text === "●" } });
     spans.push({ text: " ".repeat(gw - cells.length + 1), style: base }, { text: c.shortSha, style: { ...base, fg: C.gutter } }, { text: " ", style: base });
-    for (const ref of c.refs) spans.push({ text: ref.name, style: { ...base, fg: REF_FG[ref.kind], bold: true } }, { text: " ", style: base });
+    for (const ref of c.refs) {
+      if (ref.worktree) {
+        // Filled pink, folder first: no other ref is drawn on a background.
+        spans.push(
+          { text: ` ${worktreeLabel(ref.worktree)} `, style: { ...base, fg: 16, bg: C.worktree, bold: true } },
+          { text: ` ${ref.name}`, style: { ...base, fg: C.worktree } },
+        );
+      } else spans.push({ text: ref.name, style: { ...base, fg: REF_FG[ref.kind], bold: true } });
+      spans.push({ text: " ", style: base });
+    }
     spans.push({ text: c.subject, style: { ...base, fg: marks.range.has(c.sha) || cur ? undefined : C.dim } });
     // Who and when, on the right, while the subject keeps some room.
     const meta = ` ${c.author} · ${c.date.slice(0, 10)} `;
@@ -506,7 +516,7 @@ function picker(state: State, rows: number, cols: number): Array<string> {
     const cur = i === p.cursor;
     const base: Style = cur ? { bg: C.cursor } : {};
     const groupW = 17;
-    out.push(fit([{ text: cur ? "▌" : " ", style: { ...base, fg: C.cursorMark } }, { text: it.group.padEnd(groupW).slice(0, groupW), style: { ...base, fg: C.gutter } }, { text: it.label, style: { ...base, bold: true } }, { text: it.detail ? `  ${it.detail}` : "", style: { ...base, fg: C.dim } }], cols, base));
+    out.push(fit([{ text: cur ? "▌" : " ", style: { ...base, fg: C.cursorMark } }, { text: it.group.padEnd(groupW).slice(0, groupW), style: { ...base, fg: C.gutter } }, { text: it.label, style: { ...base, bold: true, ...(it.group === "Other worktrees" ? { fg: C.worktree } : {}) } }, { text: it.detail ? `  ${it.detail}` : "", style: { ...base, fg: C.dim } }], cols, base));
   }
   return out;
 }
