@@ -304,6 +304,19 @@ describe("linked worktrees (real repository)", () => {
     expect(r.files.map((f) => f.path)).toContain("draft.txt");
   });
 
+  test("repo info lists the other worktrees with their tip and uncommitted count", async () => {
+    const [fromMain, fromTree] = await Promise.all([
+      runIn(join(dir, "main"), (g) => g.info),
+      runIn(join(dir, "agent-tree"), (g) => g.info),
+    ]);
+    // Counted from outside exactly as that checkout counts itself.
+    expect(fromTree.uncommitted).toBeGreaterThan(0);
+    // git records the realpath (macOS tmpdir is behind /private): compare folder names.
+    const named = (wts: typeof fromMain.worktrees) => wts.map((wt) => ({ ...wt, path: wt.path.split("/").pop() }));
+    expect(named(fromMain.worktrees)).toEqual([{ branch: "feature/x", path: "agent-tree", sha: fromTree.headSha!, uncommitted: fromTree.uncommitted }]);
+    expect(named(fromTree.worktrees)).toEqual([{ branch: "main", path: "main", sha: fromMain.headSha!, uncommitted: fromMain.uncommitted }]);
+  });
+
   test("the graph tags the same branch chips", async () => {
     const graph = await Effect.runPromise(
       Effect.flatMap(Effect.service(Git), (g) => g.graph(10)).pipe(Effect.provide(Git.layer(join(dir, "main")))),

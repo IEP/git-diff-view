@@ -32,6 +32,7 @@ import type {
   GraphCommit,
   GraphRef,
   GraphResponse,
+  OtherWorktree,
   RefEntry,
   RefsResponse,
   RepoInfo,
@@ -232,23 +233,56 @@ export class Git extends Context.Service<
             Effect.map((s) => s.trim() || null),
             Effect.orElseSucceed(() => null),
           );
-          const uncommitted = headSha
-            ? yield* Effect.all([git("diff", "--name-only", "-z", "HEAD"), untrackedFiles], { concurrency: 2 }).pipe(
-                Effect.map(([changed, untracked]) => {
-                  const paths = new Set(changed.split("\0").filter(Boolean));
-                  for (const p of untracked) paths.add(p);
-                  return paths.size;
-                }),
-                Effect.orElseSucceed(() => 0),
-              )
-            : 0;
+          const [uncommitted, worktrees] = yield* Effect.all(
+            [headSha ? dirtyCount(git).pipe(Effect.orElseSucceed(() => 0)) : Effect.succeed(0), otherCheckouts],
+            { concurrency: 2 },
+          );
           return {
             root,
             name: basename(root),
             currentBranch: branch === "HEAD" ? null : branch,
             headSha,
             uncommitted,
+            worktrees,
           } satisfies RepoInfo;
+        });
+
+        /** Files that differ from HEAD in a checkout: staged, unstaged and untracked (not ignored). */
+        const dirtyCount = (run: (...args: ReadonlyArray<string>) => Effect.Effect<string, GitError>) =>
+          Effect.all([run("diff", "--name-only", "-z", "HEAD"), run("ls-files", "-z", "--others", "--exclude-standard")], {
+            concurrency: 2,
+          }).pipe(Effect.map(([changed, untracked]) => new Set([...nulList(changed), ...nulList(untracked)]).size));
+
+        /**
+         * The other linked worktrees that have a branch checked out, with how many files differ
+         * on disk there. Folders come from `%(worktreepath)` only; a missing one is left out.
+         */
+        const otherCheckouts = Effect.gen(function* () {
+          const out = yield* git("for-each-ref", "--format=%(refname)%00%(objectname)%00%(worktreepath)", "refs/heads").pipe(
+            Effect.orElseSucceed(() => ""),
+          );
+          const found = out.split("\n").flatMap((line) => {
+            const [ref = "", sha = "", path = ""] = line.split("\0");
+            return ref.startsWith("refs/heads/") && path && path !== root && isAbsolute(path)
+              ? [{ branch: ref.slice("refs/heads/".length), path, sha }]
+              : [];
+          });
+          const counted = yield* Effect.forEach(
+            found,
+            (wt) =>
+              Effect.promise(() => realpath(wt.path).catch(() => null)).pipe(
+                Effect.flatMap((real) =>
+                  real === null || real === rootReal
+                    ? Effect.succeed(null)
+                    : dirtyCount((...args) => runIn(wt.path, args)).pipe(
+                        Effect.map((uncommitted): OtherWorktree => ({ ...wt, uncommitted })),
+                        Effect.orElseSucceed(() => null),
+                      ),
+                ),
+              ),
+            { concurrency: 4 },
+          );
+          return counted.filter((wt) => wt !== null);
         });
 
         const refs = Effect.gen(function* () {

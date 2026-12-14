@@ -27,7 +27,19 @@ import {
 import type { AsyncState } from "@/lib/api";
 import { commitsInRange, layoutGraph, type GraphRow, type GraphSegment } from "@/lib/graph";
 import { cn } from "@/lib/utils";
-import { isPseudoRev, PSEUDO_LABEL, WORKTREE, worktreeLabel, type GraphCommit, type GraphRef, type GraphResponse } from "@/shared/api";
+import {
+  isPseudoRev,
+  isUncommittedRev,
+  otherWorktreeBranch,
+  otherWorktreeRev,
+  PSEUDO_LABEL,
+  WORKTREE,
+  worktreeLabel,
+  type GraphCommit,
+  type GraphRef,
+  type GraphResponse,
+  type OtherWorktree,
+} from "@/shared/api";
 
 const ROW_H = 26;
 const LANE_W = 14;
@@ -62,6 +74,8 @@ interface CommitGraphProps {
   readonly onHide: () => void;
   /** Show a working-tree row above HEAD (`parent`), with this many changed files. */
   readonly worktree: { readonly parent: string; readonly files: number } | null;
+  /** Other linked worktrees: each gets an uncommitted row above its branch tip. */
+  readonly others: ReadonlyArray<OtherWorktree>;
 }
 
 /**
@@ -72,7 +86,7 @@ interface CommitGraphProps {
  *   - shift-click          range from the last clicked commit to this one (older = A)
  * Commits whose changes are in the diff (`A..B`) are tinted, live while dragging.
  */
-export function CommitGraph({ graph, baseSha, headSha, onCompare, onLoadMore, onHide, worktree }: CommitGraphProps) {
+export function CommitGraph({ graph, baseSha, headSha, onCompare, onLoadMore, onHide, worktree, others }: CommitGraphProps) {
   const data = graph.status === "success" ? graph.data : null;
   // Keep showing the previous page while "load more" fetches the next one.
   const [shown, setShown] = useState<GraphResponse | null>(null);
@@ -84,20 +98,36 @@ export function CommitGraph({ graph, baseSha, headSha, onCompare, onLoadMore, on
   // for the handles, and the range tint like any other row.
   const parent = worktree?.parent ?? null;
   const files = worktree?.files ?? 0;
+  // Another worktree's files sit just above its branch tip, which then keeps a plain branch chip.
+  // Only worktrees with changes (or one that is A or B) get a row: clean ones keep the tip chip.
+  // `others` is a new array on every poll, so the rows are keyed on what they show.
+  const rowKey = others
+    .filter((wt) => wt.uncommitted > 0 || [baseSha, headSha].includes(otherWorktreeRev(wt.branch)))
+    .map((wt) => [wt.branch, wt.path, wt.sha, wt.uncommitted].join("\0"))
+    .join("\n");
   const commits = useMemo(() => {
     if (!shown) return [];
-    if (!parent) return shown.commits;
-    const row: GraphCommit = {
-      sha: WORKTREE,
-      shortSha: "",
-      parents: [parent],
-      refs: [],
-      subject: files === 0 ? "No uncommitted changes" : `Uncommitted changes · ${files} file${files === 1 ? "" : "s"}`,
-      author: "",
-      date: "",
-    };
-    return [row, ...shown.commits];
-  }, [shown, parent, files]);
+    const byTip = new Map<string, Array<OtherWorktree>>();
+    for (const line of rowKey ? rowKey.split("\n") : []) {
+      const [branch = "", path = "", sha = "", count = "0"] = line.split("\0");
+      byTip.set(sha, [...(byTip.get(sha) ?? []), { branch, path, sha, uncommitted: Number(count) }]);
+    }
+    const list: Array<GraphCommit> = [];
+    if (parent) list.push(uncommittedRow(WORKTREE, parent, files, []));
+    for (const c of shown.commits) {
+      const here = byTip.get(c.sha);
+      if (!here) {
+        list.push(c);
+        continue;
+      }
+      for (const wt of here) {
+        list.push(uncommittedRow(otherWorktreeRev(wt.branch), c.sha, wt.uncommitted, [{ kind: "branch", name: wt.branch, worktree: wt.path }]));
+      }
+      const moved = new Set(here.map((wt) => wt.branch));
+      list.push({ ...c, refs: c.refs.map((r) => (r.kind === "branch" && moved.has(r.name) ? { kind: r.kind, name: r.name } : r)) });
+    }
+    return list;
+  }, [shown, parent, files, rowKey]);
   const rows = useMemo(() => layoutGraph(commits), [commits]);
   const lanes = Math.min(Math.max(1, ...rows.map((r) => r.width)), MAX_LANES_SHOWN);
   const indexOf = useMemo(() => new Map(rows.map((r, i) => [r.commit.sha, i])), [rows]);
@@ -120,8 +150,9 @@ export function CommitGraph({ graph, baseSha, headSha, onCompare, onLoadMore, on
   const bIndex = bSha ? indexOf.get(bSha) : undefined;
 
   const range = useMemo(() => (commits.length ? commitsInRange(commits, aSha, bSha) : EMPTY), [commits, aSha, bSha]);
-  // The working-tree row isn't a commit.
-  const rangeCommits = range.size - (range.has(WORKTREE) ? 1 : 0);
+  // Uncommitted rows aren't commits.
+  const rangeUncommitted = [...range].some(isUncommittedRev);
+  const rangeCommits = [...range].filter((sha) => !isUncommittedRev(sha)).length;
   // Both ends loaded, yet nothing is in A..B: B is behind A.
   const backwards = !!aSha && !!bSha && aSha !== bSha && aIndex !== undefined && bIndex !== undefined && range.size === 0;
   // The gutter bracket joins the two handles (by position; the tint is what's actually in the diff).
@@ -199,14 +230,13 @@ export function CommitGraph({ graph, baseSha, headSha, onCompare, onLoadMore, on
     listRef.current?.querySelector(`[data-index="${i}"]`)?.scrollIntoView({ block: "center" });
   }, [indexOf, headSha]);
 
-  const shortOf = (sha: string) =>
-    isPseudoRev(sha) ? PSEUDO_LABEL[sha] : (rows[indexOf.get(sha) ?? -1]?.commit.shortSha ?? sha.slice(0, 7));
+  const shortOf = (sha: string) => uncommittedLabel(sha, others) ?? rows[indexOf.get(sha) ?? -1]?.commit.shortSha ?? sha.slice(0, 7);
 
   /** One commit against its first parent, like `git show`. */
   const show = (c: GraphCommit) => {
     setAnchor(c.sha);
-    if (isPseudoRev(c.sha)) {
-      // Uncommitted changes against HEAD; not pinned, so a commit moves the base along.
+    if (isUncommittedRev(c.sha)) {
+      // Uncommitted changes against HEAD (or the other worktree's branch tip); not pinned, so a commit moves the base along.
       setNotice(null);
       onCompare(c.parents[0]!, c.sha);
       return;
@@ -226,8 +256,8 @@ export function CommitGraph({ graph, baseSha, headSha, onCompare, onLoadMore, on
     if (!other || other === c.sha) return show(c);
     setNotice(null);
     // Uncommitted state is newer than any commit, so it always stays the head.
-    const otherIndex = isPseudoRev(other) ? -1 : (indexOf.get(other) ?? Infinity);
-    const [base, head] = otherIndex > (indexOf.get(c.sha) ?? 0) ? [other, c.sha] : [c.sha, other];
+    const rank = (sha: string) => (isUncommittedRev(sha) ? -1 : (indexOf.get(sha) ?? Infinity));
+    const [base, head] = rank(other) > rank(c.sha) ? [other, c.sha] : [c.sha, other];
     onCompare(base, head);
   };
 
@@ -372,13 +402,13 @@ export function CommitGraph({ graph, baseSha, headSha, onCompare, onLoadMore, on
                   <code>{shortOf(bSha)}</code>
                   <span className="text-muted-foreground">
                     ·{" "}
-                    {rangeCommits === 0 && range.has(WORKTREE) ? (
+                    {rangeCommits === 0 && rangeUncommitted ? (
                       "uncommitted only"
                     ) : (
                       <>
                         {rangeCommits}
                         {aIndex === undefined && shown.truncated ? "+" : ""} commit{rangeCommits === 1 ? "" : "s"}
-                        {range.has(WORKTREE) && " + uncommitted"}
+                        {rangeUncommitted && " + uncommitted"}
                       </>
                     )}
                   </span>
@@ -459,12 +489,12 @@ export function CommitGraph({ graph, baseSha, headSha, onCompare, onLoadMore, on
           {target && (
             <>
               <ContextMenuLabel className="truncate">
-                {isPseudoRev(target.sha) ? PSEUDO_LABEL[target.sha] : <code>{target.shortSha}</code>} · {target.subject}
+                {uncommittedLabel(target.sha, others) ?? <code>{target.shortSha}</code>} · {target.subject}
               </ContextMenuLabel>
               <ContextMenuSeparator />
               <ContextMenuItem onSelect={() => show(target)} disabled={target.parents.length === 0}>
                 <EyeIcon />
-                {isPseudoRev(target.sha) ? "View uncommitted changes" : "View this commit"}
+                {isUncommittedRev(target.sha) ? "View uncommitted changes" : "View this commit"}
                 <ContextMenuShortcut>↵</ContextMenuShortcut>
               </ContextMenuItem>
               <ContextMenuItem onSelect={() => moveEnd("A", target)} disabled={!headSha || target.sha === headSha || target.sha === baseSha}>
@@ -477,7 +507,7 @@ export function CommitGraph({ graph, baseSha, headSha, onCompare, onLoadMore, on
                 Move B (head) here
                 <ContextMenuShortcut>B</ContextMenuShortcut>
               </ContextMenuItem>
-              {!isPseudoRev(target.sha) && (
+              {!isUncommittedRev(target.sha) && (
                 <>
                   <ContextMenuSeparator />
                   <ContextMenuItem onSelect={() => void navigator.clipboard?.writeText(target.sha)}>
@@ -525,7 +555,7 @@ interface RowProps {
 /** Memoized: a drag re-renders only the rows whose flags change, not the whole history. */
 const Row = memo(function Row({ row, index, lanes, focused, end, line, inRange, dim, grabbed, menuOpen, events }: RowProps) {
   const c = row.commit;
-  const local = isPseudoRev(c.sha);
+  const local = isUncommittedRev(c.sha);
   return (
     <div
       data-index={index}
@@ -551,7 +581,7 @@ const Row = memo(function Row({ row, index, lanes, focused, end, line, inRange, 
       {c.refs.map((r) => (
         <RefChip key={`${r.kind}:${r.name}`} r={r} />
       ))}
-      {local && (
+      {isPseudoRev(c.sha) && (
         <span className="inline-flex shrink-0 items-center gap-1 rounded border border-dashed px-1 text-[10px] leading-4">
           <FilePenLineIcon className="size-3" /> {PSEUDO_LABEL[WORKTREE]}
         </span>
@@ -624,6 +654,28 @@ const REF_STYLE: Record<GraphRef["kind"], { icon: typeof GitBranchIcon | null; c
   tag: { icon: TagIcon, className: "border-amber-600/40 text-amber-700 dark:text-amber-400" },
 };
 
+/** A synthetic row for a checkout's files on disk, drawn as a commit on top of `parent`. */
+function uncommittedRow(sha: string, parent: string, files: number, refs: ReadonlyArray<GraphRef>): GraphCommit {
+  return {
+    sha,
+    shortSha: "",
+    parents: [parent],
+    refs,
+    subject: files === 0 ? "No uncommitted changes" : `Uncommitted changes · ${files} file${files === 1 ? "" : "s"}`,
+    author: "",
+    date: "",
+  };
+}
+
+/** "Working tree", another worktree's folder name, or null for a commit. */
+function uncommittedLabel(sha: string, others: ReadonlyArray<OtherWorktree>): string | null {
+  if (isPseudoRev(sha)) return PSEUDO_LABEL[sha];
+  const branch = otherWorktreeBranch(sha);
+  if (branch === null) return null;
+  const path = others.find((wt) => wt.branch === branch)?.path;
+  return path ? worktreeLabel(path) : branch;
+}
+
 const WORKTREE_CHIP = "border-pink-600/60 bg-pink-500/10 text-pink-700 dark:border-pink-400/60 dark:text-pink-300";
 
 function RefChip({ r }: { r: GraphRef }) {
@@ -686,7 +738,7 @@ function GraphCell({
   const width = lanes * LANE_W;
   const cx = x(row.column);
   const isMerge = row.commit.parents.length > 1;
-  const local = isPseudoRev(row.commit.sha);
+  const local = isUncommittedRev(row.commit.sha);
   const color = laneColor(row.color);
   return (
     <svg width={width} height={ROW_H} className="shrink-0 overflow-hidden" aria-hidden>

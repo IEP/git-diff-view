@@ -30,10 +30,10 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import { api, useAsync, useHeldAsync } from "@/lib/api";
 import { buildTree, filesInTreeOrder } from "@/lib/tree";
 import {
-  otherWorktreeBranch,
   WORKTREE,
   type CompareResponse,
   type GraphResponse,
+  type OtherWorktree,
   type RefsResponse,
   type RepoInfo,
   type SearchHit,
@@ -106,6 +106,7 @@ function usePref<T extends string>(key: string, initial: T): [T, (v: T) => void]
 
 const GRAPH_PAGE = 500;
 const POLL_MS = 2000;
+const NO_WORKTREES: ReadonlyArray<OtherWorktree> = [];
 const COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 export function App() {
@@ -203,13 +204,9 @@ export function App() {
   const [marked, setMarked] = useState<{ base: string | null; head: string | null }>({ base: null, head: null });
   useEffect(() => {
     if (!compareData) return;
-    // Another worktree's files sit on its branch tip, so the marker goes there.
-    const onGraph = (sha: string) => {
-      const branch = otherWorktreeBranch(sha);
-      return branch === null ? sha : (refsData?.branches.find((b) => b.name === branch)?.sha ?? null);
-    };
-    setMarked({ base: onGraph(compareData.base.sha), head: onGraph(compareData.head.sha) });
-  }, [compareData, refsData]);
+    // Another worktree's files have their own row, keyed by the same rev.
+    setMarked({ base: compareData.base.sha, head: compareData.head.sha });
+  }, [compareData]);
   // The last loaded graph, kept while it reloads after new commits.
   const [graphData, setGraphData] = useState<GraphResponse | null>(null);
   useEffect(() => {
@@ -541,6 +538,7 @@ export function App() {
                 onLoadMore={() => setGraphLimit((n) => n + GRAPH_PAGE)}
                 onHide={() => setShowGraph("off")}
                 worktree={repoData?.headSha ? { parent: repoData.headSha, files: repoData.uncommitted } : null}
+                others={repoData?.worktrees ?? NO_WORKTREES}
               />
             </ResizablePanel>
             <ResizableHandle />

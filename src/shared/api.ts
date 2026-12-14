@@ -36,6 +36,18 @@ export interface RepoInfo {
   readonly headSha: string | null;
   /** Files that differ from HEAD on disk: staged, unstaged and untracked (not ignored). */
   readonly uncommitted: number;
+  /** The other linked worktrees with a branch checked out, for the graph's uncommitted rows. */
+  readonly worktrees: ReadonlyArray<OtherWorktree>;
+}
+
+export interface OtherWorktree {
+  readonly branch: string;
+  /** Absolute folder, as git records it. */
+  readonly path: string;
+  /** The branch tip its files grew from. */
+  readonly sha: string;
+  /** Files that differ from `sha` on disk there, counted like `RepoInfo.uncommitted`. */
+  readonly uncommitted: number;
 }
 
 export interface RefEntry {
