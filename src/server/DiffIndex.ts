@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { Context, Effect, Layer, Schema } from "effect";
-import { isPseudoRev, type SearchHit, type SearchResponse } from "@/shared/api";
+import { isUncommittedRev, type SearchHit, type SearchResponse } from "@/shared/api";
 import { Git, type GitError, type InvalidRef } from "./Git";
 import { parsePatch, type PatchRow } from "@/shared/gitText";
 
@@ -169,7 +169,7 @@ export class DiffSearch extends Context.Service<
         // Two commit ids never change, so their index is reused as is. The working tree and
         // the index move, so their diff is re-read and the index rebuilt only if it changed.
         const key = `${base.sha}..${head.sha}`;
-        const fixed = !isPseudoRev(base.sha) && !isPseudoRev(head.sha);
+        const fixed = !isUncommittedRev(base.sha) && !isUncommittedRev(head.sha);
         let entry = cache.get(key);
         if (!entry || !fixed) {
           const p = yield* git.patch(base.sha, head.sha, MAX_ROWS);

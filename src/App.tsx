@@ -30,6 +30,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import { api, useAsync, useHeldAsync } from "@/lib/api";
 import { buildTree, filesInTreeOrder } from "@/lib/tree";
 import {
+  otherWorktreeBranch,
   WORKTREE,
   type CompareResponse,
   type GraphResponse,
@@ -201,8 +202,14 @@ export function App() {
   // A / B markers. Held across compare reloads (and set optimistically on a pick) so they don't blink.
   const [marked, setMarked] = useState<{ base: string | null; head: string | null }>({ base: null, head: null });
   useEffect(() => {
-    if (compareData) setMarked({ base: compareData.base.sha, head: compareData.head.sha });
-  }, [compareData]);
+    if (!compareData) return;
+    // Another worktree's files sit on its branch tip, so the marker goes there.
+    const onGraph = (sha: string) => {
+      const branch = otherWorktreeBranch(sha);
+      return branch === null ? sha : (refsData?.branches.find((b) => b.name === branch)?.sha ?? null);
+    };
+    setMarked({ base: onGraph(compareData.base.sha), head: onGraph(compareData.head.sha) });
+  }, [compareData, refsData]);
   // The last loaded graph, kept while it reloads after new commits.
   const [graphData, setGraphData] = useState<GraphResponse | null>(null);
   useEffect(() => {

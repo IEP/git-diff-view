@@ -19,7 +19,8 @@ const USAGE = `Usage: git-diff-view [repo] [--lan | --host <addr>] [--port <n>] 
   repo                 Repository to inspect (default: $REPO, then the current directory)
   --tui                Browse the diff in this terminal instead of starting the web server
   --base, --head <rev> Comparison for --tui (default: main → working tree). :worktree and
-                       :index name the working tree and the index
+                       :index name the working tree and the index; :worktree:<branch> the
+                       files of the other worktree that has <branch> checked out
   --pr <n>             Open a GitHub pull request in --tui (needs gh)
   --unified            Start --tui in unified layout instead of side by side
   --wrap               Start --tui with long lines wrapped (w toggles it)

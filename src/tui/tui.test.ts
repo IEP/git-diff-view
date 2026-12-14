@@ -486,7 +486,7 @@ describe("hooks and config screen", () => {
 });
 
 describe("ref picker", () => {
-  test("lists other worktrees by folder, found by folder or branch name", () => {
+  test("lists other worktrees by folder (their files on disk), found by folder or branch name", () => {
     const state = initialState("/r");
     state.refs = {
       branches: [
@@ -501,9 +501,9 @@ describe("ref picker", () => {
       pickerItems(state, { which: "head", query, cursor: 0, scroll: 0 })
         .filter((i) => i.group === "Other worktrees")
         .map((i) => `${i.label} → ${i.value}`);
-    expect(worktrees("")).toEqual(["agent-tree → feature/x"]);
-    expect(worktrees("agent")).toEqual(["agent-tree → feature/x"]);
-    expect(worktrees("feature")).toEqual(["agent-tree → feature/x"]);
+    expect(worktrees("")).toEqual(["agent-tree → :worktree:feature/x"]);
+    expect(worktrees("agent")).toEqual(["agent-tree → :worktree:feature/x"]);
+    expect(worktrees("feature")).toEqual(["agent-tree → :worktree:feature/x"]);
     expect(worktrees("main")).toEqual([]);
   });
 });

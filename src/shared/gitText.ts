@@ -172,6 +172,85 @@ export function diffRange(base: Side, head: Side): ReadonlyArray<string> | null 
   return flags; // index → working tree: plain `git diff`
 }
 
+// ---------------------------------------------------------------------------
+// `git diff --no-index --no-prefix a b`, run over two staged copies `a/` and `b/`
+// ---------------------------------------------------------------------------
+
+/** `a/path` or `b/path` (the staging folder git printed) back to the repository path. */
+const unroot = (p: string): string => (p.startsWith("a/") || p.startsWith("b/") ? p.slice(2) : p);
+
+/** `--name-status -z` over the staged copies, in the form `parseNameStatus` reads. */
+export function noIndexNameStatus(out: string): string {
+  const tokens = out.split("\0");
+  const result: Array<string> = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const code = tokens[i]!;
+    if (!code) continue;
+    const paths = code[0] === "R" || code[0] === "C" ? 2 : 1;
+    result.push(code, ...tokens.slice(i + 1, i + 1 + paths).map(unroot));
+    i += paths;
+  }
+  return result.map((t) => t + "\0").join("");
+}
+
+/**
+ * `--numstat -z` over the staged copies, in the form `parseNumstat` reads.
+ * An added or deleted file comes as a pseudo-rename from `/dev/null`; it becomes one path.
+ */
+export function noIndexNumstat(out: string): string {
+  const tokens = out.split("\0");
+  const records: Array<string> = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const record = tokens[i]!;
+    if (!record) continue;
+    const [added = "", deleted = "", inline = ""] = record.split("\t");
+    if (inline !== "") {
+      records.push(`${added}\t${deleted}\t${unroot(inline)}`);
+      continue;
+    }
+    const from = tokens[++i] ?? "";
+    const to = tokens[++i] ?? "";
+    if (from === "/dev/null" || to === "/dev/null") records.push(`${added}\t${deleted}\t${unroot(from === "/dev/null" ? to : from)}`);
+    else records.push(`${added}\t${deleted}\t`, unroot(from), unroot(to));
+  }
+  return records.map((r) => r + "\0").join("");
+}
+
+/**
+ * A `--no-prefix` patch over the staged copies already reads `a/old` → `b/new`,
+ * except the header of an added or deleted file, which names the one side twice
+ * (`diff --git b/x b/x`): make it `a/x b/x`, as git prints for a repository.
+ * `rename from a/x` / `copy to b/y` lose the staging folder.
+ */
+export function noIndexPatch(out: string): string {
+  return out.replace(/^((?:rename|copy) (?:from|to) )("?)[ab]\//gm, "$1$2").replace(/^diff --git (.*)$/gm, (line, rest: string) => {
+    if (rest.length % 2 === 0) return line;
+    const half = (rest.length - 1) / 2;
+    const [one, two] = [rest.slice(0, half), rest.slice(half + 1)];
+    if (one !== two || rest[half] !== " ") return line;
+    const q = one.startsWith('"') ? '"' : "";
+    const path = one.slice(q.length + 2);
+    return `diff --git ${q}a/${path} ${q}b/${path}`;
+  });
+}
+
+/** Keep whole files of a patch while their changed lines fit in `budget`. */
+export function trimPatch(patch: string, budget: number): { patch: string; partial: boolean } {
+  const files = patch.split(/^(?=diff --git )/m).filter(Boolean);
+  let kept = "";
+  let partial = false;
+  for (const file of files) {
+    const changed = file.split("\n").filter((l) => (l.startsWith("+") && !l.startsWith("+++ ")) || (l.startsWith("-") && !l.startsWith("--- "))).length;
+    if (changed > budget) {
+      partial = true;
+      continue;
+    }
+    budget -= changed;
+    kept += file;
+  }
+  return { patch: kept, partial };
+}
+
 /** A normalized path relative to the repository root, as git prints it: no `..`, `.`, empty or absolute parts. */
 export const isRepoPath = (path: string): boolean =>
   path !== "" &&

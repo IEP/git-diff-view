@@ -3,7 +3,8 @@ import { Effect } from "effect";
 import { mkdtemp, rm, symlink, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { INDEX, WORKTREE } from "@/shared/api";
+import { INDEX, otherWorktreeRev, WORKTREE } from "@/shared/api";
+import { noIndexNameStatus, noIndexNumstat, noIndexPatch, trimPatch } from "@/shared/gitText";
 import { diffRange, Git, sideOf, untrackedPatch } from "./Git";
 
 describe("diffRange", () => {
@@ -20,6 +21,27 @@ describe("diffRange", () => {
     expect(diffRange(w, i)).toEqual(["-R"]);
     expect(diffRange(w, w)).toBeNull();
     expect(diffRange(i, i)).toBeNull();
+  });
+});
+
+describe("git diff --no-index over staged copies", () => {
+  test("paths lose the a/ or b/ staging folder; adds and deletes are one path", () => {
+    expect(noIndexNameStatus("M\0a/x.txt\0R087\0a/old\0b/new\0A\0b/M\0")).toBe("M\0x.txt\0R087\0old\0new\0A\0M\0");
+    expect(noIndexNumstat("1\t1\ta/x.txt\0" + "2\t0\t\0/dev/null\0b/n.txt\0" + "0\t3\t\0a/d.txt\0/dev/null\0" + "0\t0\t\0a/o\0b/p\0")).toBe(
+      "1\t1\tx.txt\0" + "2\t0\tn.txt\0" + "0\t3\td.txt\0" + "0\t0\t\0o\0p\0",
+    );
+  });
+  test("the header of an added or deleted file names both sides", () => {
+    expect(noIndexPatch("diff --git b/n x b/n x\n--- /dev/null\n")).toBe("diff --git a/n x b/n x\n--- /dev/null\n");
+    expect(noIndexPatch('diff --git "a/q\\"" "a/q\\""\n')).toBe('diff --git "a/q\\"" "b/q\\""\n');
+    expect(noIndexPatch("diff --git a/x b/x\n")).toBe("diff --git a/x b/x\n");
+    expect(noIndexPatch("diff --git a/o b/n\nrename from a/o\nrename to b/n\n")).toBe("diff --git a/o b/n\nrename from o\nrename to n\n");
+  });
+  test("trimPatch keeps whole files that fit", () => {
+    const one = "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-x\n+y\n";
+    const big = "diff --git a/b b/b\n--- a/b\n+++ b/b\n@@ -0,0 +1,3 @@\n+1\n+2\n+3\n";
+    expect(trimPatch(one + big, 2)).toEqual({ patch: one, partial: true });
+    expect(trimPatch(one + big, 5)).toEqual({ patch: one + big, partial: false });
   });
 });
 
@@ -184,6 +206,25 @@ describe("linked worktrees (real repository)", () => {
     sh(join(dir, "main"), "commit", "-q", "-m", "init");
     sh(join(dir, "main"), "branch", "idle");
     sh(join(dir, "main"), "worktree", "add", "-q", "-b", "feature/x", join(dir, "agent-tree"));
+    // The other worktree: one commit, then uncommitted edits, an untracked file, an ignored one.
+    const tree = join(dir, "agent-tree");
+    await writeFile(join(tree, ".gitignore"), "secret.env\n");
+    await writeFile(join(tree, "a.txt"), "a\ncommitted\n");
+    await writeFile(join(tree, "moved-from.md"), "a body long enough\nto be seen as\nthe same file\n");
+    await mkdir(join(tree, "d"));
+    await writeFile(join(tree, "d", "x.txt"), "in d\n");
+    await mkdir(join(tree, "e"));
+    await writeFile(join(tree, "e", "x.txt"), "in e\n");
+    sh(tree, "add", ".");
+    sh(tree, "commit", "-q", "-m", "feature");
+    await writeFile(join(tree, "a.txt"), "a\ncommitted\nnot yet\n");
+    await writeFile(join(tree, "draft.txt"), "untracked\n");
+    await writeFile(join(tree, "secret.env"), "TOKEN=1\n");
+    sh(tree, "mv", "moved-from.md", "moved-to.md");
+    await symlink("/etc", join(tree, "etc-link"));
+    // A tracked folder swapped for an absolute link to another tracked folder, unstaged.
+    await rm(join(tree, "d"), { recursive: true });
+    await symlink(join(tree, "e"), join(tree, "d"));
   });
   afterAll(() => rm(dir, { recursive: true, force: true }));
 
@@ -193,6 +234,74 @@ describe("linked worktrees (real repository)", () => {
   test("branches checked out elsewhere carry that worktree's path; this one's and idle ones don't", async () => {
     expect(worktreeOf(await refsIn(join(dir, "main")))).toEqual({ main: null, idle: null, "feature/x": "agent-tree" });
     expect(worktreeOf(await refsIn(join(dir, "agent-tree")))).toEqual({ main: "main", idle: null, "feature/x": null });
+  });
+
+  const runIn = <A, E>(repo: string, f: (git: Git["Service"]) => Effect.Effect<A, E>) =>
+    Effect.runPromise(Effect.flatMap(Effect.service(Git), f).pipe(Effect.provide(Git.layer(repo))));
+  const other = otherWorktreeRev("feature/x");
+
+  test("another worktree's files are a side: uncommitted, untracked and renamed, never ignored", async () => {
+    const r = await runIn(join(dir, "main"), (g) => g.compare("main", other));
+    expect(r.base.sha).not.toBe(other);
+    expect(r.head.sha).toBe(other);
+    expect(r.files.map((f) => `${f.status} ${f.path}${f.oldPath ? ` < ${f.oldPath}` : ""}`)).toEqual([
+      "added .gitignore",
+      "modified a.txt",
+      "added d", // git's view: an untracked link, and nothing beyond it
+      "added draft.txt",
+      "added e/x.txt",
+      "added etc-link",
+      "added moved-to.md",
+    ]);
+    expect(r.files.find((f) => f.path === "a.txt")).toMatchObject({ additions: 2, deletions: 0 });
+  });
+
+  test("a rename in the other worktree is a rename", async () => {
+    const r = await runIn(join(dir, "main"), (g) => g.compare("feature/x", other));
+    expect(r.files.find((f) => f.path === "moved-to.md")).toMatchObject({ status: "renamed", oldPath: "moved-from.md" });
+    const d = await runIn(join(dir, "main"), (g) => g.fileDiff("feature/x", other, "moved-to.md", "moved-from.md"));
+    expect(d.patch).toContain("diff --git a/moved-from.md b/moved-to.md\nsimilarity index 100%\nrename from moved-from.md\nrename to moved-to.md\n");
+    const p = await runIn(join(dir, "main"), (g) => g.patch("feature/x", other, 1000));
+    expect(p.patch).toContain("rename from moved-from.md\nrename to moved-to.md\n");
+  });
+
+  test("a folder swapped for a link stages without writing through it", async () => {
+    const r = await runIn(join(dir, "main"), (g) => g.compare("feature/x", other));
+    expect(r.files.map((f) => f.path)).toContain("d");
+    expect(await Bun.file(join(dir, "agent-tree", "e", "x.txt")).text()).toBe("in e\n");
+    const back = await runIn(join(dir, "main"), (g) => g.compare(other, "feature/x"));
+    expect(back.files.map((f) => f.path)).toContain("d");
+    expect(await Bun.file(join(dir, "agent-tree", "e", "x.txt")).text()).toBe("in e\n");
+  });
+
+  test("its file diff carries the edits on disk", async () => {
+    const d = await runIn(join(dir, "main"), (g) => g.fileDiff(other, WORKTREE, "a.txt", null));
+    expect(d.oldContent).toBe("a\ncommitted\nnot yet\n");
+    expect(d.newContent).toBe("a\n");
+    expect(d.patch).toStartWith("diff --git a/a.txt b/a.txt\n");
+    expect(d.patch).toContain("-not yet");
+    const link = await runIn(join(dir, "main"), (g) => g.fileDiff("main", other, "etc-link", null));
+    expect(link.newContent).toBe("/etc");
+    const secret = await runIn(join(dir, "main"), (g) => g.fileDiff("main", other, "secret.env", null));
+    expect([secret.newContent, secret.patch]).toEqual([null, ""]);
+  });
+
+  test("the search patch matches", async () => {
+    const p = await runIn(join(dir, "main"), (g) => g.patch(WORKTREE, other, 1000));
+    expect(p.partial).toBe(false);
+    expect(p.patch).toContain("diff --git a/draft.txt b/draft.txt\nnew file mode 100644");
+    expect(p.patch).toContain("+not yet");
+    expect(p.patch).not.toContain("TOKEN");
+  });
+
+  test("only a branch checked out in another worktree resolves", async () => {
+    for (const branch of ["main", "idle", "nope", "feature/*"]) {
+      const err = await runIn(join(dir, "main"), (g) => Effect.flip(g.resolve(otherWorktreeRev(branch))));
+      expect(err._tag).toBe("InvalidRef");
+    }
+    // From inside the other worktree, main's folder is the other one.
+    const r = await runIn(join(dir, "agent-tree"), (g) => g.compare(otherWorktreeRev("main"), WORKTREE));
+    expect(r.files.map((f) => f.path)).toContain("draft.txt");
   });
 
   test("the graph tags the same branch chips", async () => {

@@ -13,6 +13,19 @@ export type PseudoRev = typeof WORKTREE | typeof INDEX;
 export const isPseudoRev = (rev: string | null | undefined): rev is PseudoRev => rev === WORKTREE || rev === INDEX;
 export const PSEUDO_LABEL: Record<PseudoRev, string> = { [WORKTREE]: "Working tree", [INDEX]: "Staged (index)" };
 
+/**
+ * The files on disk in the other linked worktree that has `branch` checked out
+ * (`:worktree:feature/x`). The server finds the folder through git itself; a
+ * request never names a path.
+ */
+const OTHER_WORKTREE = ":worktree:";
+export const otherWorktreeRev = (branch: string): string => OTHER_WORKTREE + branch;
+/** The branch of an `otherWorktreeRev`, or null for anything else. */
+export const otherWorktreeBranch = (rev: string | null | undefined): string | null =>
+  rev?.startsWith(OTHER_WORKTREE) && rev.length > OTHER_WORKTREE.length ? rev.slice(OTHER_WORKTREE.length) : null;
+/** Uncommitted state of some checkout: it moves, and travels in place of a SHA. */
+export const isUncommittedRev = (rev: string | null | undefined): boolean => isPseudoRev(rev) || otherWorktreeBranch(rev) !== null;
+
 export type ChangeStatus = "added" | "modified" | "deleted" | "renamed" | "copied" | "typechange" | "unknown";
 
 export interface RepoInfo {
@@ -53,7 +66,7 @@ export interface RefsResponse {
 
 export interface ResolvedRef {
   readonly ref: string;
-  /** Full commit id, or `WORKTREE` / `INDEX` for uncommitted state. */
+  /** Full commit id, or `WORKTREE` / `INDEX` / an `otherWorktreeRev` for uncommitted state. */
   readonly sha: string;
 }
 

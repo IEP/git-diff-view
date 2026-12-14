@@ -1,19 +1,24 @@
 import { Context, Effect, Layer, Schema, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { BunServices } from "@effect/platform-bun";
-import { lstat, readlink, realpath, stat } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readlink, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
-import { INDEX, isPseudoRev, WORKTREE } from "@/shared/api";
+import { INDEX, isPseudoRev, otherWorktreeBranch, otherWorktreeRev, WORKTREE } from "@/shared/api";
 import {
   diffRange,
   isRepoPath,
   lineCount,
   looksBinary,
+  noIndexNameStatus,
+  noIndexNumstat,
+  noIndexPatch,
   OBJECT_ID,
   parseGraphLog,
   parseNameStatus,
   parseNumstat,
   sideOf,
+  trimPatch,
   untrackedPatch,
   type NumstatEntry,
 } from "@/shared/gitText";
@@ -72,6 +77,8 @@ const MAX_UNTRACKED = 2000;
 export const MAX_GRAPH_COMMITS = 5000;
 /** Hooks and `info/exclude` larger than this are listed without their text. */
 const MAX_SETUP_FILE_BYTES = 256 * 1024;
+/** Paths read from both sides when another worktree's files are compared. */
+const MAX_STAGED_FILES = 5000;
 /** Paths named on one `git diff` command line when a search diff is cut down (argv size). */
 const MAX_PATHSPEC = 5000;
 
@@ -161,8 +168,11 @@ export class Git extends Context.Service<
       Effect.gen(function* () {
         const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
 
-        /** Spawn git without the allow-list check. Only `runIn`, `fetchCommits` and `setup` call this. */
-        const spawnGit = Effect.fnUntraced(function* (cwd: string, args: ReadonlyArray<string>) {
+        /**
+         * Spawn git without the allow-list check. Only `runIn`, `fetchCommits`, `setup` and
+         * `diffStaged` call this. `diff --no-index` exits 1 when the files differ: `okExit` lists it.
+         */
+        const spawnGit = Effect.fnUntraced(function* (cwd: string, args: ReadonlyArray<string>, okExit: ReadonlyArray<number> = [0]) {
           const fullArgs = [...GLOBAL_ARGS, ...args];
           return yield* Effect.scoped(
             Effect.gen(function* () {
@@ -177,7 +187,7 @@ export class Git extends Context.Service<
                 ],
                 { concurrency: "unbounded" },
               );
-              if (Number(exitCode) !== 0) {
+              if (!okExit.includes(Number(exitCode))) {
                 return yield* new GitError({
                   message: stderr.trim() || `git exited with code ${exitCode}`,
                   args: [...args],
@@ -345,6 +355,11 @@ export class Git extends Context.Service<
             return yield* new InvalidRef({ ref, message: `Invalid revision: "${ref}"` });
           }
           if (isPseudoRev(trimmed)) return { ref: trimmed, sha: trimmed } satisfies ResolvedRef;
+          const branch = otherWorktreeBranch(trimmed);
+          if (branch !== null) {
+            yield* otherWorktreeRoot(branch);
+            return { ref: trimmed, sha: trimmed } satisfies ResolvedRef;
+          }
           const sha = yield* git("rev-parse", "--verify", "--end-of-options", `${trimmed}^{commit}`).pipe(
             Effect.map((s) => s.trim()),
             Effect.mapError(() => new InvalidRef({ ref, message: `Unknown revision: "${ref}"` })),
@@ -365,6 +380,7 @@ export class Git extends Context.Service<
 
         const compare = Effect.fn("Git.compare")(function* (baseRef: string, headRef: string) {
           const [base, head] = yield* Effect.all([resolve(baseRef), resolve(headRef)], { concurrency: 2 });
+          if (needsStaging(base, head)) return yield* compareStaged(base, head);
           const range = diffRange(sideOf(base.sha), sideOf(head.sha));
           const [nameStatus, numstat] =
             range === null
@@ -421,6 +437,7 @@ export class Git extends Context.Service<
 
         const patch = Effect.fn("Git.patch")(function* (baseRef: string, headRef: string, maxLines: number) {
           const [base, head] = yield* Effect.all([resolve(baseRef), resolve(headRef)], { concurrency: 2 });
+          if (needsStaging(base, head)) return yield* patchStaged(base, head, maxLines);
           const range = diffRange(sideOf(base.sha), sideOf(head.sha));
           const stats = parseNumstat(range === null ? "" : yield* git("diff", ...diffFlags, "--numstat", "-z", ...range));
 
@@ -481,11 +498,11 @@ export class Git extends Context.Service<
           const record = entry.split("\0").find((r) => r.length > 0);
           if (!record) return NO_BLOB;
           const tab = record.indexOf("\t");
-          const [, type, objectId, size] = record.slice(0, tab).split(/\s+/);
+          const [mode = "100644", type, objectId, size] = record.slice(0, tab).split(/\s+/);
           if (type !== "blob" || !objectId) return NO_BLOB;
-          if (Number(size) > MAX_BLOB_BYTES) return { content: null, tooLarge: true } as const;
+          if (Number(size) > MAX_BLOB_BYTES) return { content: null, tooLarge: true, mode } as const;
           const content = yield* git("cat-file", "blob", objectId);
-          return { content, tooLarge: false } as const;
+          return { content, tooLarge: false, mode } as const;
         });
 
         /** The stage-0 index entry for `path` (none while it has merge conflicts). */
@@ -496,8 +513,8 @@ export class Git extends Context.Service<
           const [mode, objectId] = record.split("\t")[0]!.split(" ");
           if (mode === "160000" || !objectId) return NO_BLOB; // submodule
           const size = Number((yield* git("cat-file", "-s", objectId)).trim());
-          if (size > MAX_BLOB_BYTES) return { content: null, tooLarge: true } as const;
-          return { content: yield* git("cat-file", "blob", objectId), tooLarge: false } as const;
+          if (size > MAX_BLOB_BYTES) return { content: null, tooLarge: true, mode } as const;
+          return { content: yield* git("cat-file", "blob", objectId), tooLarge: false, mode } as const;
         });
 
         const rootReal = yield* Effect.promise(() => realpath(root));
@@ -523,6 +540,186 @@ export class Git extends Context.Service<
           return yield* readBlob(rev, path);
         });
 
+        // -------------------------------------------------------------------
+        // another linked worktree's files
+        // -------------------------------------------------------------------
+
+        /**
+         * The folder where `branch` is checked out, as git records it (`%(worktreepath)`).
+         * Never this checkout, and never a path from a request.
+         */
+        const otherWorktreeRoot = Effect.fnUntraced(function* (branch: string) {
+          const rev = otherWorktreeRev(branch);
+          const out = yield* git("for-each-ref", "--format=%(refname)%00%(worktreepath)", "refs/heads");
+          const path = out
+            .split("\n")
+            .map((line) => line.split("\0"))
+            .find(([ref]) => ref === `refs/heads/${branch}`)?.[1];
+          if (!path || path === root || !isAbsolute(path)) {
+            return yield* new InvalidRef({ ref: rev, message: `"${branch}" isn't checked out in another worktree` });
+          }
+          const real = yield* Effect.promise(() => realpath(path).catch(() => null));
+          if (real === null || real === rootReal) {
+            return yield* new InvalidRef({ ref: rev, message: `The worktree folder for "${branch}" is missing: ${path}` });
+          }
+          return { root: path, real };
+        });
+
+        /**
+         * One side of a comparison that git can't diff natively (another worktree's
+         * files): a commit it grew from, the paths that may differ from that commit,
+         * and how to read a path.
+         */
+        interface Snapshot {
+          readonly anchor: string;
+          readonly dirty: ReadonlyArray<string>;
+          /** Read each path (missing ones as `NO_BLOB`), in order. */
+          readonly read: (paths: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<StagedFile>, GitError>;
+        }
+        type StagedFile = { readonly content: string | null; readonly tooLarge: boolean; readonly mode?: string };
+
+        const nulList = (out: string) => out.split("\0").filter((p) => p !== "" && !p.endsWith("/"));
+
+        /** A checkout's files on disk, read with the same gating as `:worktree`, in that checkout. */
+        const checkoutSnapshot = Effect.fnUntraced(function* (run: (...args: ReadonlyArray<string>) => Effect.Effect<string, GitError>, real: string) {
+          const anchor = (yield* run("rev-parse", "--verify", "HEAD^{commit}")).trim();
+          const [changed, untracked] = yield* Effect.all(
+            [run("diff", "--no-renames", "--name-only", "-z", "HEAD"), run("ls-files", "-z", "--others", "--exclude-standard")],
+            { concurrency: 2 },
+          );
+          return {
+            anchor,
+            dirty: [...nulList(changed), ...nulList(untracked)],
+            // One `ls-files` per chunk lists which of the paths git tracks or would add (exact paths only).
+            read: (paths: ReadonlyArray<string>) =>
+              Effect.forEach(chunks(paths, MAX_PATHSPEC), (chunk) => run("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ...chunk), {
+                concurrency: 2,
+              }).pipe(
+                Effect.flatMap((outs) => {
+                  const listed = new Set(outs.flatMap((out) => out.split("\0")));
+                  return Effect.forEach(
+                    paths,
+                    (path) => (listed.has(path) ? Effect.promise(() => readDisk(real, path)) : Effect.succeed<StagedFile>(NO_BLOB)),
+                    { concurrency: 8 },
+                  );
+                }),
+              ),
+          } satisfies Snapshot;
+        });
+
+        const snapshotOf = Effect.fnUntraced(function* (rev: string) {
+          const branch = otherWorktreeBranch(rev);
+          if (branch !== null) {
+            const wt = yield* otherWorktreeRoot(branch);
+            return yield* checkoutSnapshot((...args) => runIn(wt.root, args), wt.real);
+          }
+          if (rev === WORKTREE) return yield* checkoutSnapshot(git, rootReal);
+          if (rev === INDEX) {
+            const anchor = (yield* git("rev-parse", "--verify", "HEAD^{commit}")).trim();
+            const staged = yield* git("diff", "--cached", "--no-renames", "--name-only", "-z", "HEAD");
+            return { anchor, dirty: nulList(staged), read: eachPath(readIndexBlob) } satisfies Snapshot;
+          }
+          return { anchor: rev, dirty: [], read: eachPath((path) => readBlob(rev, path)) } satisfies Snapshot;
+        });
+
+        const eachPath =
+          (read: (path: string) => Effect.Effect<StagedFile, GitError>) => (paths: ReadonlyArray<string>) =>
+            Effect.forEach(paths, read, { concurrency: 8 });
+
+        const needsStaging = (base: ResolvedRef, head: ResolvedRef) =>
+          otherWorktreeBranch(base.sha) !== null || otherWorktreeBranch(head.sha) !== null;
+
+        /**
+         * Copy the paths `base` and `head` read differently into a private temp folder,
+         * `a/` and `b/`, and run `git diff --no-index --no-prefix` over it (renames, stats
+         * and binary detection stay git's). `pairs` is [base path, head path]; the default
+         * is every path that can differ.
+         */
+        const diffStaged = Effect.fnUntraced(function* (
+          base: ResolvedRef,
+          head: ResolvedRef,
+          runs: ReadonlyArray<ReadonlyArray<string>>,
+          pairs?: ReadonlyArray<readonly [string, string]>,
+        ) {
+          const [a, b] = yield* Effect.all([snapshotOf(base.sha), snapshotOf(head.sha)], { concurrency: 2 });
+          let wanted = pairs;
+          if (!wanted) {
+            const between = a.anchor === b.anchor ? "" : yield* git("diff", "--no-renames", "--name-only", "-z", a.anchor, b.anchor);
+            const paths = [...new Set([...nulList(between), ...a.dirty, ...b.dirty])].filter(isRepoPath);
+            if (paths.length > MAX_STAGED_FILES) {
+              return yield* new GitError({ message: `Too many changed files to compare (${paths.length}, at most ${MAX_STAGED_FILES})`, args: [] });
+            }
+            wanted = paths.map((p) => [p, p] as const);
+          }
+          const [olds, news] = yield* Effect.all([a.read(wanted.map(([from]) => from)), b.read(wanted.map(([, to]) => to))], {
+            concurrency: 2,
+          });
+          const files = wanted.map(([from, to], i): { from: string; to: string; old: StagedFile; neu: StagedFile } => ({
+            from,
+            to,
+            old: olds[i] ?? NO_BLOB,
+            neu: news[i] ?? NO_BLOB,
+          }));
+          const differ = files.filter(
+            ({ from, to, old, neu }) => from !== to || old.content !== neu.content || old.tooLarge !== neu.tooLarge || (old.mode ?? "") !== (neu.mode ?? ""),
+          );
+          const outputs = yield* Effect.acquireUseRelease(
+            Effect.tryPromise({
+              try: () => mkdtemp(join(tmpdir(), "git-diff-view-")).then((dir) => realpath(dir)),
+              catch: (e) => new GitError({ message: `Couldn't create a temp folder: ${String(e)}`, args: [] }),
+            }),
+            (dir) =>
+              Effect.tryPromise({
+                try: () =>
+                  Promise.all([
+                    writeStaged(join(dir, "a"), differ.map((f) => [f.from, f.old] as const)),
+                    writeStaged(join(dir, "b"), differ.map((f) => [f.to, f.neu] as const)),
+                  ]),
+                catch: (e) => new GitError({ message: `Couldn't stage the comparison: ${String(e)}`, args: [] }),
+              }).pipe(
+                Effect.andThen(
+                  Effect.forEach(runs, (args) => spawnGit(dir, ["diff", "--no-index", "--no-prefix", ...diffFlags, ...args, "--", "a", "b"], [0, 1])),
+                ),
+              ),
+            (dir) => Effect.promise(() => rm(dir, { recursive: true, force: true })),
+          );
+          return { outputs, files };
+        });
+
+        const compareStaged = Effect.fnUntraced(function* (base: ResolvedRef, head: ResolvedRef) {
+          const { outputs } = yield* diffStaged(base, head, [["--name-status", "-z"], ["--numstat", "-z"]]);
+          const stats = parseNumstat(noIndexNumstat(outputs[1] ?? ""));
+          const files = parseNameStatus(noIndexNameStatus(outputs[0] ?? "")).map((f): FileChange => {
+            const s = stats.get(f.path);
+            return { ...f, additions: s?.additions ?? 0, deletions: s?.deletions ?? 0, binary: s?.binary ?? false };
+          });
+          files.sort((x, y) => x.path.localeCompare(y.path));
+          return { base, head, files } satisfies CompareResponse;
+        });
+
+        const patchStaged = Effect.fnUntraced(function* (base: ResolvedRef, head: ResolvedRef, maxLines: number) {
+          const { outputs } = yield* diffStaged(base, head, [["-U0"]]);
+          const { patch, partial } = trimPatch(noIndexPatch(outputs[0] ?? ""), maxLines);
+          return { base, head, patch, partial } satisfies PatchResponse;
+        });
+
+        const fileDiffStaged = Effect.fnUntraced(function* (base: ResolvedRef, head: ResolvedRef, before: string, path: string) {
+          const { outputs, files } = yield* diffStaged(base, head, [["--full-index"]], [[before, path]]);
+          const patch = noIndexPatch(outputs[0] ?? "");
+          const oldBlob = files[0]?.old ?? NO_BLOB;
+          const newBlob = files[0]?.neu ?? NO_BLOB;
+          const binary = /^Binary files .* differ$/m.test(patch) || looksBinary(oldBlob.content) || looksBinary(newBlob.content);
+          const tooLarge = oldBlob.tooLarge || newBlob.tooLarge;
+          const ship = !binary && !tooLarge;
+          return {
+            patch,
+            oldContent: ship ? oldBlob.content : null,
+            newContent: ship ? newBlob.content : null,
+            binary,
+            tooLarge,
+          } satisfies FileDiffResponse;
+        });
+
         const fileDiff = Effect.fn("Git.fileDiff")(function* (
           baseRef: string,
           headRef: string,
@@ -534,6 +731,7 @@ export class Git extends Context.Service<
           }
           const [base, head] = yield* Effect.all([resolve(baseRef), resolve(headRef)], { concurrency: 2 });
           const before = oldPath ?? path;
+          if (needsStaging(base, head)) return yield* fileDiffStaged(base, head, before, path);
           const pathspec = before === path ? [path] : [before, path];
 
           const range = diffRange(sideOf(base.sha), sideOf(head.sha));
@@ -701,8 +899,10 @@ export async function readDisk(root: string, path: string): Promise<DiskFile> {
   if (!isRepoPath(path)) return missing;
   const abs = join(root, path);
   try {
+    // No symlink anywhere on the way (git treats a path beyond one as gone), so the
+    // parent's real path is the path itself, inside `root`.
     const parent = await realpath(dirname(abs));
-    if (parent !== root && !parent.startsWith(root + sep)) return missing;
+    if (parent !== dirname(abs) || (parent !== root && !parent.startsWith(root + sep))) return missing;
     const st = await lstat(abs);
     if (st.isSymbolicLink()) return { content: await readlink(abs), tooLarge: false, mode: "120000" };
     if (!st.isFile()) return missing;
@@ -712,6 +912,40 @@ export async function readDisk(root: string, path: string): Promise<DiskFile> {
   } catch {
     return missing;
   }
+}
+
+/** Stands in for a file over the size limit in a staged comparison: shown as changed, never read. */
+const TOO_LARGE_STAND_IN = "(file over 2 MiB: not compared)\n";
+
+/**
+ * Write one side of a staged comparison under `dir` (always created, even
+ * empty). A symlink is written as a symlink to its target text, which git
+ * diffs without following, like a working tree.
+ */
+async function writeStaged(dir: string, files: ReadonlyArray<readonly [string, { readonly content: string | null; readonly tooLarge: boolean; readonly mode?: string }]>) {
+  await mkdir(dir, { recursive: true });
+  const present = files.filter(([path, f]) => isRepoPath(path) && (f.content !== null || f.tooLarge));
+  const isLink = (f: { readonly content: string | null; readonly mode?: string }) => f.mode === "120000" && f.content !== null;
+  // Regular files first, symlinks last, and never through a parent that leaves `dir`: a
+  // checkout can list `d/x` next to a symlink `d` (a folder swapped for a link, unstaged).
+  for (const [path, file] of [...present.filter(([, f]) => !isLink(f)), ...present.filter(([, f]) => isLink(f))]) {
+    const abs = join(dir, path);
+    await mkdir(dirname(abs), { recursive: true }).catch(() => undefined);
+    const parent = await realpath(dirname(abs)).catch(() => null);
+    if (parent === null || (parent !== dir && !parent.startsWith(dir + sep))) continue;
+    if (isLink(file)) {
+      await symlink(file.content!, abs).catch(() => undefined); // a folder already took the name
+      continue;
+    }
+    await writeFile(abs, file.content ?? TOO_LARGE_STAND_IN, { flag: "wx" });
+    if (file.mode === "100755") await chmod(abs, 0o755);
+  }
+}
+
+function chunks<T>(items: ReadonlyArray<T>, size: number): Array<ReadonlyArray<T>> {
+  const out: Array<ReadonlyArray<T>> = [];
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+  return out;
 }
 
 /** A regular file's text, capped; null when missing or not a regular file. */
