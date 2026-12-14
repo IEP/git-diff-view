@@ -1,4 +1,4 @@
-import type { GraphCommit } from "@/shared/api";
+import { otherWorktreeRev, WORKTREE, type GraphCommit, type GraphRef, type OtherWorktree } from "@/shared/api";
 
 /**
  * One drawn segment inside a row. Rows are drawn independently; each segment
@@ -121,4 +121,58 @@ export function commitsInRange(
   const range = new Set<string>();
   for (const sha of reach(head)) if (!excluded.has(sha)) range.add(sha);
   return range;
+}
+
+// ---------------------------------------------------------------------------
+// Uncommitted rows (shared by the web graph and the terminal one)
+// ---------------------------------------------------------------------------
+
+/** A synthetic row for a checkout's files on disk, drawn as a commit on top of `parent`. */
+function uncommittedRow(sha: string, parent: string, files: number, refs: ReadonlyArray<GraphRef>): GraphCommit {
+  return {
+    sha,
+    shortSha: "",
+    parents: [parent],
+    refs,
+    subject: files === 0 ? "No uncommitted changes" : `Uncommitted changes · ${files} file${files === 1 ? "" : "s"}`,
+    author: "",
+    date: "",
+  };
+}
+
+/**
+ * The other worktrees that get a row: those with changes, and one that is A or B
+ * (`ends`, as revs). A clean one otherwise keeps its chip on the branch tip.
+ */
+export function shownWorktrees(others: ReadonlyArray<OtherWorktree>, ends: ReadonlyArray<string | null>): Array<OtherWorktree> {
+  return others.filter((wt) => wt.uncommitted > 0 || ends.includes(otherWorktreeRev(wt.branch)));
+}
+
+/**
+ * `commits` with the uncommitted rows added: this checkout's (`WORKTREE`) on top of HEAD when
+ * `worktree` is given, and each of `others` just above its branch tip, which then keeps a
+ * plain branch chip. A tip outside the loaded history gets no row.
+ */
+export function withUncommitted(
+  commits: ReadonlyArray<GraphCommit>,
+  worktree: { readonly parent: string; readonly files: number } | null,
+  others: ReadonlyArray<OtherWorktree>,
+): Array<GraphCommit> {
+  const byTip = new Map<string, Array<OtherWorktree>>();
+  for (const wt of others) byTip.set(wt.sha, [...(byTip.get(wt.sha) ?? []), wt]);
+  const list: Array<GraphCommit> = [];
+  if (worktree) list.push(uncommittedRow(WORKTREE, worktree.parent, worktree.files, []));
+  for (const c of commits) {
+    const here = byTip.get(c.sha);
+    if (!here) {
+      list.push(c);
+      continue;
+    }
+    for (const wt of here) {
+      list.push(uncommittedRow(otherWorktreeRev(wt.branch), c.sha, wt.uncommitted, [{ kind: "branch", name: wt.branch, worktree: wt.path }]));
+    }
+    const moved = new Set(here.map((wt) => wt.branch));
+    list.push({ ...c, refs: c.refs.map((r) => (r.kind === "branch" && moved.has(r.name) ? { kind: r.kind, name: r.name } : r)) });
+  }
+  return list;
 }

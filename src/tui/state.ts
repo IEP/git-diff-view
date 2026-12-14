@@ -2,7 +2,7 @@
  * The terminal viewer's state and what is derived from it (tree rows, diff rows, picker
  * entries, pane sizes). Pure: no terminal, no git. `app.ts` changes it, `view.ts` draws it.
  */
-import { commitsInRange, layoutGraph, type GraphRow } from "@/lib/graph";
+import { commitsInRange, layoutGraph, shownWorktrees, withUncommitted, type GraphRow } from "@/lib/graph";
 import { buildTree, visibleRows, type DirNode, type VisibleRow } from "@/lib/tree";
 import { INDEX, isOneSided, isPseudoRev, otherWorktreeBranch, otherWorktreeRev, PSEUDO_LABEL, WORKTREE, worktreeLabel, type CompareResponse, type GraphCommit, type FileChange, type FileDiffResponse, type PullResolved, type PullsResponse, type RefsResponse, type RepoInfo, type SearchHit, type SearchResponse } from "@/shared/api";
 import { inlineMarks, splitRows, unifiedRows, untab, type Expansions, type ParsedPatch, type Range, type SplitRow, type UnifiedRow } from "./diffModel";
@@ -495,33 +495,49 @@ export function revLabel(rev: string): string {
 
 // ---------------------------------------------------------------- graph
 
-const graphCache = new WeakMap<ReadonlyArray<GraphCommit>, Array<GraphRow>>();
+/** Per loaded history: the list with uncommitted rows and its layout, redone when what they show changes. */
+const graphCache = new WeakMap<ReadonlyArray<GraphCommit>, { key: string; list: Array<GraphCommit>; rows: Array<GraphRow> }>();
 
-/** The loaded history with a column and lanes per commit (worked out once per load). */
-export function graphRows(graph: GraphState): Array<GraphRow> {
-  const commits = graph.commits;
-  if (!commits) return [];
-  let rows = graphCache.get(commits);
-  if (!rows) graphCache.set(commits, (rows = layoutGraph(commits)));
-  return rows;
+/**
+ * The graph's rows, as the web view draws them: the loaded history plus an uncommitted row
+ * for this checkout on top of HEAD and one above each other worktree's tip that has changes
+ * (or is A or B). The cursor indexes this list.
+ */
+export function graphList(state: State): ReadonlyArray<GraphCommit> | null {
+  return graphEntry(state)?.list ?? null;
+}
+
+/** `graphList` with a column and lanes per row. */
+export function graphRows(state: State): Array<GraphRow> {
+  return graphEntry(state)?.rows ?? [];
+}
+
+function graphEntry(state: State) {
+  const commits = state.graph?.commits;
+  if (!commits) return null;
+  const info = state.info;
+  const worktree = info?.headSha ? { parent: info.headSha, files: info.uncommitted } : null;
+  const others = shownWorktrees(info?.worktrees ?? [], [state.base, state.head]);
+  const key = JSON.stringify([worktree, others]);
+  let entry = graphCache.get(commits);
+  if (!entry || entry.key !== key) {
+    const list = withUncommitted(commits, worktree, others);
+    graphCache.set(commits, (entry = { key, list, rows: layoutGraph(list) }));
+  }
+  return entry;
 }
 
 /**
- * The commits on screen as A and B, and the ones the current diff spans (`git log A..B`).
- * Uncommitted changes sit on top of HEAD, so a working tree or index side counts as HEAD.
+ * The rows on screen as A and B, and the ones the current diff spans (`git log A..B`).
+ * Working trees have their own rows; the index has none, so it counts as HEAD.
  */
 export function graphMarks(state: State): { base: string | null; head: string | null; range: Set<string> } {
-  const commits = state.graph?.commits;
+  const commits = graphList(state);
   const cmp = state.compare;
   if (!commits || !cmp) return { base: null, head: null, range: new Set() };
-  // Another worktree's files sit on its branch tip.
-  const real = (sha: string) => {
-    if (isPseudoRev(sha)) return state.info?.headSha ?? null;
-    const branch = otherWorktreeBranch(sha);
-    return branch === null ? sha : (state.refs?.branches.find((b) => b.name === branch)?.sha ?? null);
-  };
-  const base = real(cmp.base.sha);
-  const head = real(cmp.head.sha);
+  const onGraph = (sha: string) => (sha === INDEX ? (state.info?.headSha ?? null) : sha);
+  const base = onGraph(cmp.base.sha);
+  const head = onGraph(cmp.head.sha);
   return { base, head, range: commitsInRange(commits, base, head) };
 }
 

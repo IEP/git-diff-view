@@ -25,13 +25,12 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import type { AsyncState } from "@/lib/api";
-import { commitsInRange, layoutGraph, type GraphRow, type GraphSegment } from "@/lib/graph";
+import { commitsInRange, layoutGraph, shownWorktrees, withUncommitted, type GraphRow, type GraphSegment } from "@/lib/graph";
 import { cn } from "@/lib/utils";
 import {
   isPseudoRev,
   isUncommittedRev,
   otherWorktreeBranch,
-  otherWorktreeRev,
   PSEUDO_LABEL,
   WORKTREE,
   worktreeLabel,
@@ -98,36 +97,14 @@ export function CommitGraph({ graph, baseSha, headSha, onCompare, onLoadMore, on
   // for the handles, and the range tint like any other row.
   const parent = worktree?.parent ?? null;
   const files = worktree?.files ?? 0;
-  // Another worktree's files sit just above its branch tip, which then keeps a plain branch chip.
-  // Only worktrees with changes (or one that is A or B) get a row: clean ones keep the tip chip.
+  // Each other worktree with changes sits just above its branch tip (`withUncommitted`).
   // `others` is a new array on every poll, so the rows are keyed on what they show.
-  const rowKey = others
-    .filter((wt) => wt.uncommitted > 0 || [baseSha, headSha].includes(otherWorktreeRev(wt.branch)))
-    .map((wt) => [wt.branch, wt.path, wt.sha, wt.uncommitted].join("\0"))
-    .join("\n");
-  const commits = useMemo(() => {
-    if (!shown) return [];
-    const byTip = new Map<string, Array<OtherWorktree>>();
-    for (const line of rowKey ? rowKey.split("\n") : []) {
-      const [branch = "", path = "", sha = "", count = "0"] = line.split("\0");
-      byTip.set(sha, [...(byTip.get(sha) ?? []), { branch, path, sha, uncommitted: Number(count) }]);
-    }
-    const list: Array<GraphCommit> = [];
-    if (parent) list.push(uncommittedRow(WORKTREE, parent, files, []));
-    for (const c of shown.commits) {
-      const here = byTip.get(c.sha);
-      if (!here) {
-        list.push(c);
-        continue;
-      }
-      for (const wt of here) {
-        list.push(uncommittedRow(otherWorktreeRev(wt.branch), c.sha, wt.uncommitted, [{ kind: "branch", name: wt.branch, worktree: wt.path }]));
-      }
-      const moved = new Set(here.map((wt) => wt.branch));
-      list.push({ ...c, refs: c.refs.map((r) => (r.kind === "branch" && moved.has(r.name) ? { kind: r.kind, name: r.name } : r)) });
-    }
-    return list;
-  }, [shown, parent, files, rowKey]);
+  const visible = shownWorktrees(others, [baseSha, headSha]);
+  const rowKey = visible.map((wt) => [wt.branch, wt.path, wt.sha, wt.uncommitted].join("\0")).join("\n");
+  const commits = useMemo(
+    () => (shown ? withUncommitted(shown.commits, parent ? { parent, files } : null, visible) : []),
+    [shown, parent, files, rowKey], // eslint-disable-line react-hooks/exhaustive-deps
+  );
   const rows = useMemo(() => layoutGraph(commits), [commits]);
   const lanes = Math.min(Math.max(1, ...rows.map((r) => r.width)), MAX_LANES_SHOWN);
   const indexOf = useMemo(() => new Map(rows.map((r, i) => [r.commit.sha, i])), [rows]);
@@ -653,19 +630,6 @@ const REF_STYLE: Record<GraphRef["kind"], { icon: typeof GitBranchIcon | null; c
   remote: { icon: CloudIcon, className: "border-violet-600/40 text-violet-700 dark:text-violet-400" },
   tag: { icon: TagIcon, className: "border-amber-600/40 text-amber-700 dark:text-amber-400" },
 };
-
-/** A synthetic row for a checkout's files on disk, drawn as a commit on top of `parent`. */
-function uncommittedRow(sha: string, parent: string, files: number, refs: ReadonlyArray<GraphRef>): GraphCommit {
-  return {
-    sha,
-    shortSha: "",
-    parents: [parent],
-    refs,
-    subject: files === 0 ? "No uncommitted changes" : `Uncommitted changes · ${files} file${files === 1 ? "" : "s"}`,
-    author: "",
-    date: "",
-  };
-}
 
 /** "Working tree", another worktree's folder name, or null for a commit. */
 function uncommittedLabel(sha: string, others: ReadonlyArray<OtherWorktree>): string | null {

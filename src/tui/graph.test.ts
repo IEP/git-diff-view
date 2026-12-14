@@ -1,10 +1,11 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { layoutGraph } from "@/lib/graph";
 import type { GraphCommit } from "@/shared/api";
 import { App } from "./app";
+import { graphList } from "./state";
 import { graphCells } from "./graph";
 
 const plain = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
@@ -81,15 +82,18 @@ describe("commit graph screen (real repository)", () => {
     const screen = app.frame(100, 20).map(plain);
     const text = screen.join("\n");
     expect(text).toContain("4 commits");
-    expect(text).toMatch(/▌B ●─╮ +\w+ HEAD main merge topic␛\[31m/); // escape drawn inert
+    // B is the working tree: its own row on top of HEAD, where the cursor starts.
+    expect(text).toMatch(/▌B ○ +Working tree No uncommitted changes/);
+    expect(text).toMatch(/┃ ●─╮ +\w+ HEAD main merge topic␛\[31m/); // escape drawn inert
     expect(text).toMatch(/┃ ├─● +\w+ topic add c\.txt/); // in main~1..HEAD, joining add a.txt's lane
     for (const row of screen) expect(Bun.stringWidth(row)).toBe(100);
   });
 
   test("enter diffs a commit against its parent; b and h move one end", async () => {
     const app = await open();
-    app.key("down"); // the newer of the two side commits
-    const picked = app.state.graph!.commits![1]!;
+    app.key("down"); // the merge, under the working-tree row
+    const picked = graphList(app.state)![app.state.graph!.cursor]!;
+    expect(picked.subject).toStartWith("merge topic");
     app.key("enter");
     expect(app.state.graph).toBeNull();
     expect([app.state.base, app.state.head]).toEqual([picked.parents[0]!, picked.sha]);
@@ -102,6 +106,35 @@ describe("commit graph screen (real repository)", () => {
     expect(app2.state.graph).not.toBeNull(); // stays open to pick the other end
     app2.key("enter");
     expect(plain(app2.frame(100, 20).at(-1)!)).toContain("is the first commit");
+  });
+
+  test("another worktree's uncommitted files get a row above its tip", async () => {
+    const tree = join(dir, "..", `${dir.split("/").pop()}-side`);
+    sh("worktree", "add", "-q", tree, "topic");
+    try {
+      await writeFile(join(tree, "c.txt"), "three\nfour\n");
+      await mkdir(join(tree, "new"));
+      await writeFile(join(tree, "new", "d.txt"), "draft\n");
+      const app = await open();
+      const text = app.frame(100, 20).map(plain).join("\n");
+      const label = tree.split("/").pop()!;
+      // The row carries the folder; the tip keeps a plain branch name.
+      expect(text).toMatch(new RegExp(`○ +${label}  topic Uncommitted changes · 2 files`));
+      expect(text).not.toMatch(new RegExp(`●.*${label}`)); // no folder chip left on the tip
+      expect(text).toMatch(/● +\w+ topic add c\.txt/);
+      // enter on it compares the tip with that folder's files, and B moves onto the row.
+      const list = graphList(app.state)!;
+      app.state.graph!.cursor = list.findIndex((c) => c.sha === ":worktree:topic");
+      app.key("enter");
+      await app.loadCompare();
+      expect([app.state.base, app.state.head]).toEqual([sh("rev-parse", "topic"), ":worktree:topic"]);
+      expect(app.state.compare!.files.map((f) => f.path)).toEqual(["c.txt", "new/d.txt"]);
+      app.key("c");
+      await app.loadGraph();
+      expect(plain(app.frame(100, 20).join("\n"))).toMatch(new RegExp(`▌B [│├─ ]*○ +${label}  topic`));
+    } finally {
+      sh("worktree", "remove", "--force", tree);
+    }
   });
 
   test("clicks pick a commit and a second click opens it; esc closes", async () => {

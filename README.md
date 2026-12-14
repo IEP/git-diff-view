@@ -48,7 +48,7 @@ Then open the printed URL. It opens on `main` (or `master`, …) → **Working t
 | Action | How |
 |---|---|
 | Pick revisions | Base / Head pickers: search branches, remotes, tags and commits, or type any revision |
-| Other worktrees | Branches checked out in another `git worktree` are listed under *Other worktrees* by folder name (from `for-each-ref`'s `%(worktreepath)`), so you can find an agent's or a side checkout's branch without knowing its name. Search by folder or branch. In the web graph each one with uncommitted changes gets its own *Uncommitted changes* row just above its branch tip, marked with the folder: click it to compare the tip with the files on disk, or drag A / B onto it like the working-tree row. The terminal graph marks the branch with `[folder]` instead. Picking one compares that folder's files on disk (`:worktree:<branch>` in the URL), uncommitted and untracked changes included, ignored files never; pick the branch under *Local branches* for its last commit only |
+| Other worktrees | Branches checked out in another `git worktree` are listed under *Other worktrees* by folder name (from `for-each-ref`'s `%(worktreepath)`), so you can find an agent's or a side checkout's branch without knowing its name. Search by folder or branch. In the commit graph (web and terminal) each one with uncommitted changes gets its own *Uncommitted changes* row just above its branch tip, marked with the folder: click it (enter in the terminal) to compare the tip with the files on disk, or drag A / B onto it (b / h) like the working-tree row. A clean one keeps the folder on its branch chip. Picking one compares that folder's files on disk (`:worktree:<branch>` in the URL), uncommitted and untracked changes included, ignored files never; pick the branch under *Local branches* for its last commit only |
 | Uncommitted changes | Pick **Working tree** (files on disk, including untracked) or **Staged (index)** under *Local changes* in either picker. `HEAD → Working tree` is everything not yet committed, `HEAD → Staged` is the next commit, `Staged → Working tree` is what `git add` hasn't picked up. See *Live updates* below |
 | Pick from the graph | Commit graph panel above the diff: **click** a commit to view it alone (pinned to that commit), **drag** the **A** / **B** handles in the left gutter to move either end (the list auto-scrolls near its edges, Esc cancels), or **Shift-click** to select a range. Commits whose changes are in the diff are tinted. Right-click or the A / B / Enter keys work too |
 | Show / hide the graph | **Graph** button in the header, or the hide button at the right of the graph's bar |
@@ -103,7 +103,7 @@ It has the file tree and filter, side-by-side or unified diffs with syntax colou
 | `w` | wrap long lines to the pane's width instead; they re-flow when the window or sidebar is resized |
 | `b` / `h`, `x` | pick the base / head revision, swap them |
 | `p` | pick a pull request |
-| `c` | commit graph: `enter` diffs a commit against its parent, `b` / `h` make it the base / head; `A`, `B` and `┃` mark the current range |
+| `c` | commit graph: `enter` diffs a commit against its parent, `b` / `h` make it the base / head; `A`, `B` and `┃` mark the current range. Hollow dots (`○`) are uncommitted rows: the working tree on top of HEAD, and other worktrees above their tips |
 | `i` | hooks and config (the same view as the web's hook button) |
 | `/`, `n N` | search the changed lines, next / previous hit |
 | `f` | filter files by path |
@@ -113,7 +113,7 @@ It has the file tree and filter, side-by-side or unified diffs with syntax colou
 
 While it runs, the terminal sends mouse clicks to the viewer, so selecting text needs the terminal's override (usually Shift-drag, Option-drag in iTerm2 and Terminal.app).
 
-It runs the server's own Git, GitHub and search services in-process (no HTTP), so the same read-only rules apply, and search uses the same in-memory SQLite index. Syntax colours come from the same highlight.js grammars as the web view, a whole file at a time, in a background worker: a file shows at once and its colours follow (about half a second for 1.5 MB). Every file the viewer can open (up to 2 MiB) gets them. Text from the repository has its control characters drawn as visible symbols (`␛`), so a file can't send escape sequences to your terminal. The commit graph isn't in the terminal version yet. Colours use the 256-colour palette and are tuned for dark themes.
+It runs the server's own Git, GitHub and search services in-process (no HTTP), so the same read-only rules apply, and search uses the same in-memory SQLite index. Syntax colours come from the same highlight.js grammars as the web view, a whole file at a time, in a background worker: a file shows at once and its colours follow (about half a second for 1.5 MB). Every file the viewer can open (up to 2 MiB) gets them. Text from the repository has its control characters drawn as visible symbols (`␛`), so a file can't send escape sequences to your terminal. Colours use the 256-colour palette and are tuned for dark themes.
 
 ## GitHub pull requests
 
@@ -147,7 +147,7 @@ src/shared/gitText.ts    Pure git-output parsers (name-status, numstat, log, -U0
 src/shared/repoSetup.ts  Hooks and config: hook names, `git config -z` parser, default-deny redaction
 src/shared/markdownGrammar.ts  Markdown grammar without indented code blocks (both viewers)
 src/lib/tree.ts          Changed files → compacted directory tree
-src/lib/graph.ts         Commit graph lane layout, A..B range
+src/lib/graph.ts         Commit graph lane layout, A..B range, uncommitted rows
 src/lib/refs.ts          The comparison a fresh viewer opens on (web and terminal)
 src/lib/minimap.ts       Web minimap geometry: changed lines from the patch, stripes, viewport, click → scrollTop
 src/components/          RefPicker, PullPicker, CommitGraph, FileTree, DiffSearch, DiffPane, Minimap, RepoSetup

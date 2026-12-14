@@ -7,7 +7,7 @@ import type { SyntaxKind, SyntaxRun } from "./syntax";
 import { clean, ellipsize, ellipsizeStart, fit, width, type Span, type Style } from "./ansi";
 import { diffFlow, emptyMessage, type DiffFlow, type ScreenLine, graphMarks, graphRows, layoutFor, layoutOf, pickerItems, revLabel, searchRows, selectedFile, setupLines, treeRows, type Layout, type State } from "./state";
 import { graphCells } from "./graph";
-import { worktreeLabel } from "@/shared/api";
+import { isUncommittedRev, PSEUDO_LABEL, WORKTREE, worktreeLabel } from "@/shared/api";
 import { ADD, DEL, mapCells, rowKinds } from "./minimap";
 
 // 256-colour palette, tuned for dark terminals.
@@ -427,7 +427,7 @@ const REF_FG = { head: C.accent, branch: C.add, remote: C.ren, tag: C.mod } as c
 
 function graphScreen(state: State, rows: number, cols: number): Array<string> {
   const g = state.graph!;
-  const all = graphRows(g);
+  const all = graphRows(state);
   const marks = graphMarks(state);
   const out: Array<string> = [];
   const count = g.commits ? `${g.commits.length}${g.truncated ? "+" : ""} commit${g.commits.length === 1 ? "" : "s"}` : "";
@@ -445,14 +445,20 @@ function graphScreen(state: State, rows: number, cols: number): Array<string> {
       continue;
     }
     const c = row.commit;
+    // An uncommitted row: a hollow dot, no commit id, the checkout's name, an italic subject.
+    const local = isUncommittedRev(c.sha);
     const cur = g.scroll + r === g.cursor;
     const base: Style = cur ? { bg: C.cursor } : {};
     const end = c.sha === marks.head ? "B" : c.sha === marks.base ? "A" : marks.range.has(c.sha) ? "┃" : " ";
     const spans: Array<Span> = [{ text: cur ? "▌" : " ", style: { ...base, fg: C.cursorMark } }, { text: end, style: { ...base, fg: C.accent, bold: end !== "┃" } }, { text: " ", style: base }];
     let cells = graphCells(row);
     if (cells.length > gw) cells = [...cells.slice(0, gw - 1), { text: "…", color: null }];
-    for (const cell of cells) spans.push({ text: cell.text, style: { ...base, fg: cell.color === null ? C.dim : LANES[cell.color % LANES.length], bold: cell.text === "●" } });
-    spans.push({ text: " ".repeat(gw - cells.length + 1), style: base }, { text: c.shortSha, style: { ...base, fg: C.gutter } }, { text: " ", style: base });
+    for (const cell of cells) {
+      const dot = cell.text === "●";
+      spans.push({ text: dot && local ? "○" : cell.text, style: { ...base, fg: cell.color === null ? C.dim : LANES[cell.color % LANES.length], bold: dot } });
+    }
+    spans.push({ text: " ".repeat(gw - cells.length + 1), style: base }, { text: c.shortSha || " ".repeat(7), style: { ...base, fg: C.gutter } }, { text: " ", style: base });
+    if (c.sha === WORKTREE) spans.push({ text: PSEUDO_LABEL[WORKTREE], style: { ...base, fg: C.accent, bold: true } }, { text: " ", style: base });
     for (const ref of c.refs) {
       if (ref.worktree) {
         // Filled pink, folder first: no other ref is drawn on a background.
@@ -463,9 +469,9 @@ function graphScreen(state: State, rows: number, cols: number): Array<string> {
       } else spans.push({ text: ref.name, style: { ...base, fg: REF_FG[ref.kind], bold: true } });
       spans.push({ text: " ", style: base });
     }
-    spans.push({ text: c.subject, style: { ...base, fg: marks.range.has(c.sha) || cur ? undefined : C.dim } });
+    spans.push({ text: c.subject, style: { ...base, fg: marks.range.has(c.sha) || cur ? undefined : C.dim, italic: local } });
     // Who and when, on the right, while the subject keeps some room.
-    const meta = ` ${c.author} · ${c.date.slice(0, 10)} `;
+    const meta = c.author ? ` ${c.author} · ${c.date.slice(0, 10)} ` : "";
     const used = spans.reduce((x, s) => x + width(clean(s.text)), 0) - width(clean(c.subject));
     const metaW = cols - used >= width(clean(meta)) + 20 ? width(clean(meta)) : 0;
     out.push(fit(spans, cols - metaW, base) + (metaW ? fit([{ text: meta, style: { ...base, fg: C.gutter } }], metaW, base) : ""));
